@@ -1,0 +1,190 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/banner-dark.png">
+  <img src="docs/pictures/banner-light.png" width="720" alt="Flugs. Say it. Watch it happen. Stop it any time.">
+</picture>
+
+<a href="docs/pictures/demo.mp4"><img src="docs/pictures/video.webp" width="480" alt="Flugs is told what to do, sentence by sentence. It puts two windows side by side, fills in a form from a PDF, and writes an email. While the email counts down, it is told to add Omar, and does so before sending."></a>
+
+<sub>[Watch it with sound](docs/pictures/demo.mp4). Flugs's real windows, with the steps acted out over made-up programs and people.</sub>
+
+**Flugs is an open-source computer-use app for Windows. Tell it what to do, by voice or by typing. It looks at your screen and does it with your mouse and keyboard, in the programs you already use.**
+
+It is kept small on purpose: seeing the screen, using the mouse and keyboard, listening, and staying safe. It has no plug-ins and needs no special support from a program. You can build on it.
+
+> [!IMPORTANT]
+> **You need two things: a Windows PC, and an AI model that can read pictures, running on a server with an OpenAI-compatible address.** Flugs does not include the model. The models it is made for need a server with several large GPUs. [More about the model](#the-model)
+
+[Quick start](#quick-start) · [Things to try](#things-to-try) · [Safety](#safety) · [Privacy](#privacy) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing)
+
+- **Change your mind while it works.** Say "no, make it Friday" and it corrects the job.
+- **Take the mouse at any time.** It pauses, and goes on about 1.5 seconds after you let go.
+- **Your voice stays on your PC.** Speech becomes text there, and the sound is never saved.
+- **It checks its own steps.** After each one it looks at what changed on the screen, and tries another way if nothing did.
+- **Long jobs can go on later.** If Flugs or the PC stops in the middle, say "continue" within three days.
+
+*Flugs* (say "flooks") is German for "swiftly" or "in a flash". It is related to *Flug*, "flight", which is why the logo is a swift.
+
+## Quick start
+
+You need 64-bit Windows, [Python 3.12, 3.13 or 3.14](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH** when you install it; 3.15 doesn't work yet), about 2 GB of free disk space, and [a model server](#the-model).
+
+```powershell
+git clone https://github.com/Abhinandan1309/flugs.git
+cd flugs
+.\run.bat
+```
+
+No Git? Choose **Code > Download ZIP** on this page. Right-click the zip, choose **Properties**, tick **Unblock**, and extract it to a folder that OneDrive doesn't sync. Then double-click `run.bat`.
+
+1. The first start installs what it needs into this folder. This takes a few minutes.
+2. Type your server's address, such as `10.0.0.5:8000`, and its access key if it has one. Press **Connect**. Flugs finds the model by itself.
+3. Type "open Notepad and write a shopping list", or press **Mic** and say it.
+
+After that, Flugs is in the Start menu.
+
+**Two downloads come later, by themselves.** The first time you use your voice, Flugs downloads the model that understands speech (about 660 MB) and Hadley, the voice that answers you (about 74 MB). Both then run on your PC. If you only type, you don't need them.
+
+<details>
+<summary><b>If the first start fails</b></summary>
+
+- **"Setup didn't finish":** the lines above that message say why. Check the internet connection and open `run.bat` again. It carries on from there.
+- **Nothing appears:** open `run.bat` again. If there is a file called `errors.txt` in the folder, it shows where the program stopped.
+- **"Nothing answers at that address":** check the address, and that the model is running.
+
+</details>
+
+### The model
+
+Flugs is made for these two models. You need only one.
+
+| Model | Good to know |
+|---|---|
+| **DeepSeek V4.1 Flash** | Flugs is mainly tuned for this one. [How to run it with vLLM](https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash) |
+| **Kimi K3.1 Pro** | It always thinks before it answers, so it is slower |
+
+Both are far too large for a normal PC: the DeepSeek recipe starts at four GB200 GPUs. A hosted service with the same kind of address, such as OpenRouter, may work too, but nobody has tested that yet. It would charge you for each request and see the pictures of your screen. For a service on the internet, type the whole address, starting with `https://`.
+
+Other models that read pictures may connect, but none has been tested. If you try one, please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues). `check.bat` measures how fast your server answers and how well the model aims.
+
+## Things to try
+
+Start with something that doesn't matter.
+
+| For | Say or type |
+|---|---|
+| A first try | "Open Notepad and write a shopping list." |
+| Your windows | "Put the browser on the left and Notepad on the right." |
+| Forms | "Read this PDF and fill in the registration form with it." |
+| The web | "Compare three folding bikes, and write down what you find in Notepad." |
+| Drawing | "Open Paint and draw a house with a tree." |
+| Code | "Run the tests in the terminal and tell me what failed." |
+| Learning | "Show me how to crop a picture here, step by step." |
+
+Then keep talking. "Also open the calendar" adds a job.
+
+<img src="docs/pictures/cards.webp" width="800" alt="Flugs circles the tallest bar of a chart, labels it Best month: 128, and asks whether to add a forecast, with two choices and a box to type in.">
+
+<sub>It can also point at things, explain them and ask. Flugs's real windows, drawn over a made-up sheet.</sub>
+
+## Safety
+
+> [!WARNING]
+> Flugs is experimental. It really clicks and types on your PC, with the same rights as you. It can misread a screen or do the wrong thing. Stay with it, and use a test account or a virtual machine for your first tries.
+
+**To stop it,** press **Esc** twice quickly, click **■**, or say "stop" while the microphone is on.
+
+**Before a final step, it gives you 3 seconds.** This is for steps such as sending, paying, submitting, installing, deleting, starting a downloaded program, or running a terminal command that does more than look. A card counts down beside the button. **If you do nothing, the step goes ahead.**
+
+<img src="docs/pictures/demo.webp" width="640" alt="Animation: Flugs writes an email reply. A card beside the Send button counts down three seconds, with a Cancel button. Then the email is sent.">
+
+**We suggest you make it wait for you at first.** Open **Settings > How it works > Before it sends, pays or deletes**, and choose **Wait for my click each time**. 
+
+**What else it does:**
+
+- It compares final steps with your request, such as the person, the file or the amount. It also asks the model a second time, separately. If it notices that something doesn't fit, it goes back and looks again.
+- It has rules against typing into password fields, answering "I'm not a robot" checks, and clicking past browser security warnings. It leaves these to you.
+
+**What this can't promise:**
+
+- **These rules mostly go by the names of buttons and fields, in English.** In other languages, or in programs that hide those names, a rule can miss something, and a final step can go ahead without the 3 seconds.
+- **If you name the button yourself by typing,** such as "click Send", it is pressed at once.
+- **A web page or email can contain text that tries to give it orders.** The model is told to ignore such text, but that is not a guarantee.
+
+## Privacy
+
+**Whoever runs the model server can see what is on your screen.** Use a server you trust, and close private things first.
+
+| What | Where it goes |
+|---|---|
+| Your voice | Nowhere. It becomes text on your PC, and the sound isn't saved. **Only listen to my voice** keeps a description of your voice in numbers, on this PC only |
+| Pictures of your screen, your words, and text from open windows and files | To the model server you chose |
+| The server's access key | Kept in Windows Credential Manager, and sent only to that server |
+| Settings, names of buttons it has learned, and unfinished jobs | Files in Flugs's own folder. Keep it out of OneDrive, which would copy them to the cloud |
+
+- **Flugs has no account, no usage tracking and no automatic updates.** Apart from your model server, it goes online by itself only to install its Python packages and to download the two speech models. Your browser and other programs still go online as usual when it uses them for you.
+- **When you start talking, a picture of the screen is sent at once,** so that the answer comes sooner. You can turn this off under **Settings > Model > Advanced**.
+- **An address without `https://` is not encrypted.** Use one only on a network you trust.
+
+## How it works
+
+```mermaid
+flowchart LR
+    You(["You speak or type"]) --> App["Flugs<br/>on your PC"]
+    App -- "your words and<br/>what is on the screen" --> Model["Your model server"]
+    Model -- "the next steps" --> Check{"Is it a<br/>final step?"}
+    Check -- "no" --> Do["Mouse and keyboard"]
+    Check -- "yes" --> Wait["3 seconds to cancel,<br/>or wait for your click"]
+    Wait --> Do
+    Do -- "look at the<br/>screen again" --> App
+```
+
+The model decides what to do. Flugs finds the button, does the step and checks what changed on the screen. Simple commands, such as "scroll down" or "open Paint", don't need the model and happen at once.
+
+## Limits
+
+- **Windows only, and made for English.**
+- **It makes mistakes, and much depends on your model.** Drawings, very small icons and long jobs with many parts are the hardest.
+- **Voice in a busy room:** some words from people nearby can still get in. **Only listen to my voice** in Settings helps.
+- **Out of reach:** the lock screen and Windows' own permission prompts. For a program that runs as administrator, Flugs has to be restarted as administrator too.
+
+## Tests
+
+The automated tests use a scripted stand-in for the model. They show that Flugs does as it is told, but not how good a model is.
+
+```powershell
+.venv\Scripts\python tests/run_all.py
+```
+
+They don't touch your mouse. `check.bat` measures how fast your own server answers and how well your model aims.
+
+## Contributing
+
+Reports of what went wrong are the most useful help right now. [Open an issue](https://github.com/Abhinandan1309/flugs/issues) with what you asked, what happened, and the text from **Activity** in Flugs's menu. Remove names, addresses and anything private first.
+
+For code: **the model should drive.** Fixes that work in any program are welcome. Please avoid rules for one app or one phrase. Add a test, and run `tests/run_all.py` before you send a change.
+
+<details>
+<summary><b>Where things are in the code</b></summary>
+
+| Where | What it does |
+|---|---|
+| `flugs/agent.py` | The loop: look, let the model act, look again |
+| `flugs/brain.py`, `kits.py` | What the model is told, and how its replies are read |
+| `flugs/executor.py`, `uia.py` | Doing each step, and finding buttons by name |
+| `flugs/screen.py`, `voice.py` | Watching the screen, and turning speech into text |
+| `flugs/safety.py`, `second.py`, `takeover.py` | The rules, the second look, and giving you the mouse |
+| `flugs/ui.py`, `marks.py` | The bar at the top, and the cards and circles |
+
+</details>
+
+## License and credits
+
+Copyright 2026 Abhinandan1309. Flugs is under the [Apache License 2.0](LICENSE). You may use, change and share it, also in commercial work, if you keep the license and copyright notices and say what you changed. It comes without any warranty. The license doesn't cover the Flugs name.
+
+The speech models have their own licenses, and all of them run on your PC:
+
+- **Understanding speech:** [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, CC BY 4.0, [converted to ONNX by istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx).
+- **Speaking:** [Phonon](https://huggingface.co/gradium/phonon-31m-en) and its synthetic voice Hadley, by Gradium, Apache 2.0.
+- **Telling voices apart:** [CAM++ by WeSpeaker](https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM), CC BY 4.0.
+
+The full list, with the icons and Python packages, is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Flugs is an independent project. It is not affiliated with or endorsed by the companies it names.

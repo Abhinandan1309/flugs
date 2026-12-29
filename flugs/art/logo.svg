@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs><linearGradient id="dawn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3df"/><stop offset="1" stop-color="#ffd9a8"/></linearGradient></defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#dawn)"/>
+  <!-- a swift, turning -->
+  <path fill="#1d2140" d="M222 62 C182 66 154 84 138 112 C112 88 74 78 30 88 C70 98 98 116 112 142 C104 166 88 188 64 208 C92 200 114 186 130 168 L144 212 L152 158 C162 124 186 90 222 62 Z"/>
+  <circle cx="146" cy="124" r="7" fill="#ff6a3d"/>
+</svg>

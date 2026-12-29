@@ -1,0 +1,20 @@
+# Python and tests
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Downloaded when first used
+models/parakeet-v3/
+models/hadley-*/
+
+# Yours alone: settings, access keys, what it has learned, results
+settings.json
+learned.json
+icons.json
+my-voice.json
+resume.json
+*.log
+
+unfinished.json
+errors.txt
