@@ -103,27 +103,22 @@ After that, Flugs is in the Start menu.
 
 ### The model
 
-Flugs is made for these two models. You need only one.
+You choose the model. Flugs is built to work with **any model that can read pictures and has an OpenAI-compatible address**, on the internet or on your own server.
 
-| Model | Good to know |
-|---|---|
-| **DeepSeek V4.1 Flash** | Flugs is mainly tuned for this one. [How to run it with vLLM](https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash) |
-| **Kimi K3.1 Pro** | It always thinks before it answers, so it is slower |
+How well it works depends on the model: it has to understand a screen and point at the right place. Most of the development so far was done with DeepSeek V4.1 Flash, so if you use another one, please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues). `check.bat` measures how fast your model answers and how well it aims.
 
 **With an API key,** there is nothing to set up. The service sees the pictures of your screen and your requests, and charges your account there.
 
 | Service | Model Flugs starts with | Get a key | Prices |
 |---|---|---|---|
 | **DeepSeek** | `deepseek-flash`, which is DeepSeek V4.1 Flash | [API keys](https://platform.deepseek.com/api_keys) | [DeepSeek's prices](https://api-docs.deepseek.com/quick_start/pricing) |
-| **OpenRouter** | `deepseek/deepseek-v4.1-flash-1214`. You can choose Kimi instead under **Settings > Model** | [API keys](https://openrouter.ai/keys) | [OpenRouter's prices](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) |
+| **OpenRouter** | `deepseek/deepseek-v4.1-flash-1214`. You can choose any other model that reads pictures under **Settings > Model** | [API keys](https://openrouter.ai/keys) | [OpenRouter's prices](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) |
 
 This is new. It has been tested with stand-ins for both services, but not yet with a paid key, so please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues).
 
 Every step sends a new picture, so a long job costs more than a short one. Set a spending limit on the service's website if it offers one.
 
-**On your own server,** nothing leaves your network, but both models are far too large for a normal PC: the DeepSeek recipe starts at four GB200 GPUs. Any server with an OpenAI-compatible address works. For another service on the internet, choose **My own server** and type the whole address, starting with `https://`.
-
-Other models that read pictures may connect, but none has been tested. If you try one, please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues). `check.bat` measures how fast your server answers and how well the model aims.
+**On your own server,** nothing leaves your network. Servers such as vLLM, SGLang, Ollama and LM Studio have the right kind of address. Large models need a lot of hardware: the [vLLM recipe for DeepSeek V4.1 Flash](https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash) starts at four GB200 GPUs. For another service on the internet, choose **My own server** and type the whole address, starting with `https://`.
 
 ## Things to try
 
