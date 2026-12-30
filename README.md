@@ -7,7 +7,7 @@
 
 ### Talk to your PC. It clicks, types and scrolls for you.
 
-An open-source computer-use app for Windows. It sees your screen and works in the programs you already have. Use it with an API key or your own AI model.
+The open-source Skydive alternative for Windows. An AI agent that sees your screen and works in the programs you already have, by voice or text. Use it with an API key or your own AI model.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
 ![Platform: Windows, 64-bit](https://img.shields.io/badge/Windows-64--bit-0078D4)
@@ -16,6 +16,10 @@ An open-source computer-use app for Windows. It sees your screen and works in th
 **[Quick start](#quick-start)** · [Try it](#things-to-try) · [Safety](#safety) · [Privacy](#privacy) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing) · [License](#license)
 
 </div>
+
+**Flugs is an open source computer use agent for Windows.** Control your PC by voice, or type what you want. It works like a voice assistant that can really use the mouse and keyboard, so it can automate everyday desktop tasks in any program or website, without plugins. You can talk to it while it works, and it changes course. Bring your own LLM: DeepSeek, OpenRouter, or a self-hosted model with vLLM or Ollama.
+
+<sub>Flugs is an independent project. It is not connected with OpenAI, which makes Skydive.</sub>
 
 ## Demo
 
