@@ -647,6 +647,7 @@ class Overlay(QWidget):
         self.cleaner.speaking = lambda: self.talker.saying or self.agent.talking or self.talker.open() and self.voice.loudness > 0
         self._by_voice = False  # how the last request came
         self._told = True  # nobody needs to be called over
+        self._unread: tuple[str, str, float] | None = None  # a result that is on the screen, in case it leaves it before anybody is back
         self._drag: QPoint | None = None
         self._side = "centre"
         self._on = ""  # the name of the screen it was moved to, if not the main one
@@ -665,7 +666,7 @@ class Overlay(QWidget):
         self.voice_in.connect(self._on_voice)
         self.hotkey.connect(self._toggle_window)
         self._about: tuple[int, str] | None = None  # the window and page a message below the bar is about
-        self.fade = QTimer(self, singleShot=True, timeout=lambda: self._say(""))
+        self.fade = QTimer(self, singleShot=True, timeout=lambda: (self._say(""), self._gone_unread()))
         self.glance = QTimer(self, singleShot=True, interval=PLAN_SHOWN, timeout=self._show_todo)
         self.read = QTimer(self, singleShot=True, timeout=self._put_message_away)
         self.seen = QTimer(self, singleShot=True, timeout=self._seen)
@@ -992,6 +993,7 @@ class Overlay(QWidget):
 
     def _submit(self, text: str, spoken: bool = False) -> None:
         self._by_voice, chosen = spoken, self._chosen(text)
+        self._unread = None  # they are here
         self.talker.hush()
         if self._answers_aloud():
             self.talker.by = self.settings.voice_name
@@ -1447,13 +1449,29 @@ class Overlay(QWidget):
         self.message.hide()
         self._show_pill()
         self._refit()
+        self._gone_unread()
 
     def _call_over(self, kind: str, title: str, text: str) -> None:
-        """Tell the person through Windows, but only if they would miss it otherwise."""
-        now = time.monotonic()
-        if self.settings.notify and notify.worth_it(kind, now - self.agent._began, now - self.agent.takeover.last_touch,
-                                                    self.isMinimized() or not self.isVisible()):
+        """Tell the person through Windows, but never while it can be seen here: the same thing twice is one too many."""
+        self._unread = None
+        if self._in_sight():
+            if kind == "done":
+                self._unread = title, text, time.monotonic() - self.agent._began
+        elif self.settings.notify:
             self._told = True
+            notify.show(self.tray, title, text)
+
+    def _in_sight(self) -> bool:
+        """Is what Flugs itself shows on the screen? A question has its own card, also while the bar is put away."""
+        card = self.marks.question
+        return not win32.locked() and (self.isVisible() and not self.isMinimized() or bool(card and card.isVisible()))
+
+    def _gone_unread(self) -> None:
+        """The result has left the screen. If they were away all the time, and it wasn't said aloud either, Windows keeps it for them."""
+        if not self._unread or self._news or not self.message.isHidden():
+            return
+        (title, text, took), self._unread = self._unread, None
+        if self.settings.notify and not self._answers_aloud() and notify.missed(took, time.monotonic() - self.agent.takeover.last_touch):
             notify.show(self.tray, title, text)
 
     def _needs_them(self, title: str, text: str) -> None:
@@ -1598,6 +1616,8 @@ class Overlay(QWidget):
         elif state == WORKING and not self.settle.isActive():
             self.settle.start()
         elif state == CONFIRM:
+            if self.isMinimized():  # first of all, or Windows is asked to call them as well
+                self.showNormal()
             self._needs_them("Flugs needs your OK", f"{reason}?" if reason else "")
         if state == WORKING and not self.agent.plan.requests.waits:
             self.marks.close_question()  # whichever way the next request came, it has been answered or left
@@ -1611,8 +1631,6 @@ class Overlay(QWidget):
             self._news = ""
         self._finished = False
         self._show_pill()
-        if state == CONFIRM and self.isMinimized():
-            self.showNormal()
 
     def _say(self, text: str) -> None:
         """A few words in the pill. They give way to the plain status after a while."""

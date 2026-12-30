@@ -88,6 +88,18 @@ def test_continue_means_the_newest_one_that_did_not_come_to_its_end(bench):
     assert bench.now == [SEATS]
 
 
+@pytest.mark.parametrize("ended", [True, False])
+def test_continue_does_not_bring_back_what_was_finished(bench, ended):
+    """The window of an older job comes into view again, and “continue” alone doesn't say that this job was done."""
+    fine = lambda n: [CLICK] if n == 1 else [{"do": "done", "text": "That is done."}]  # noqa: E731
+    bench.job(HOUSE, fine)
+    (bench.job if ended else lambda text, _: bench.stopped(text))(SEATS, fine)
+    asked = bench.job("continue", lambda n: [{"do": "ask", "text": "With what?"}]).asked[0]
+    said = "Nothing is waiting" in str(asked)
+    assert said == ended
+    assert bench.now == ([] if ended else [SEATS])
+
+
 def test_two_that_wait_are_both_brought_back_the_newest_first(bench):
     def plays(n):
         if n in (1, 3):

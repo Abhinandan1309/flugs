@@ -283,6 +283,7 @@ class Agent:
         self._heard_yet, self._ahead_needs = "", set()  # what they have said so far, and the instructions the server has read for it
         self._burst: list[str] | None = None  # the texts typed in a long run of steps that all went to controls known by name
         self._careful = False  # let the model think before its next reply, because the quick way isn’t working
+        self._thought_in, self._thought_again = 0, 0  # the window that was in front when it last thought, and how often it did so again for another one
         self.thought = 0  # times that happened
         self._words, self._cut, self._unread, self._resorted = "", False, "", False  # about the last reply
         self.checked = 0  # times “done” was not believed at first
@@ -840,6 +841,10 @@ class Agent:
                     self._builds = True
                     if self._pick_up():  # it was finished, and mustn't be reported once more
                         self.plan.requests.finish(self.plan.requests.open())
+                        if self._request:  # or whatever is on the screen again looks like the job to go on with
+                            self._note(f"(Nothing is waiting: “{self._request[:120]}” was finished, and what was asked for before it isn't open either. Don't do any of it again, "
+                                       "also if you see it on the screen. If these words ask for more of what was done last, or for something else, do that. If you can't tell, "
+                                       "ask what they want to go on with)")
                     if promised and (left := self.plan.requests.now()):  # other things were asked for and done since, and “continue” doesn't say which it means
                         about = "” and “".join(self.plan.requests.items[n - 1][0] for n in left[:4])
                         self._note(f"(They mean the job that was left before: “{about}”. What they asked for after it is finished, so leave that alone)")
@@ -879,6 +884,7 @@ class Agent:
                 self._note(f"({line})")
             if not more:
                 self._kits, self._sites, self._asked_sites = set(), set(), False
+            self._thought_in = self._thought_again = 0
             self._careful = self._careful or needs_thought(" ".join(heard))  # these words, not the whole request that they answer or add to
             if wants_closing(self._request):
                 self.executor.may_close = True
@@ -1907,10 +1913,14 @@ class Agent:
         if burst is not None and not early and self._careful:
             self._tell_effect(obs, words)
             self._careful = not self._all_shown(burst, obs)
+        if self._kits & kits.BY_EYE and self._thought_in not in (0, obs.window.hwnd) and self._thought_again < 2 and not self.progress.marks:
+            self._careful = True  # it could only plan to open the program then. Where things go can be judged now that the place is in view
+            self._thought_again += 1
         careful, self._careful = self._careful and self.settings.think_when_stuck, False
         careful = early.careful if early else careful
         self.thought += careful
         self._was_careful = careful
+        self._thought_in = obs.window.hwnd if careful else self._thought_in
         if where := research.site(obs):
             self._sites.add(where)
         if not early:

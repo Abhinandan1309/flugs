@@ -86,22 +86,60 @@ def test_spoken_words_come_before_steps(ui, monkeypatch):  # noqa: F811
     assert ui.status.text() == "and then open"
 
 
-@pytest.mark.parametrize("kind,took,untouched,hidden,tell", [
-    ("done", 5, 5, False, False), ("done", 300, 2, False, False), ("done", 60, 60, False, True), ("done", 5, 400, False, False), ("done", 2, 1, True, True),
-    ("needs", 1, 3, False, False), ("needs", 1, 20, False, True), ("needs", 1, 0, True, True)])
-def test_only_what_would_be_missed_is_notified(kind, took, untouched, hidden, tell):
-    assert notify.worth_it(kind, took, untouched, hidden) is tell
-
-
-def test_a_question_calls_once_and_an_answer_ends_it(ui, monkeypatch):  # noqa: F811
+@pytest.fixture
+def told(ui, monkeypatch):  # noqa: F811
+    """What Windows was asked to show, with the bar on the screen."""
     said = []
     monkeypatch.setattr(notify, "show", lambda tray, title, text: said.append((title, text)))
     monkeypatch.setattr(type(ui), "isMinimized", lambda self: False)
     monkeypatch.setattr(type(ui), "isVisible", lambda self: True)
-    ui.agent.takeover.last_touch = time.monotonic()
+    monkeypatch.setattr(win32, "locked", lambda: False)
+    ui.agent._began = ui.agent.takeover.last_touch = time.monotonic() - 300  # whoever talks to it touches nothing
+    return said
+
+
+def test_a_question_that_can_be_seen_is_not_shown_by_windows_too(ui, told):  # noqa: F811
     ui._on_event("question", {"text": "Which file?", "options": ["A", "B"], "rect": None})
-    assert said == [] and ui.call.isActive()  # they are there, so the pop-up is enough
-    ui.agent.takeover.last_touch -= 20
+    ui._still_waiting(), ui._still_waiting()
+    assert told == [] and ui.marks.question
+
+
+@pytest.mark.parametrize("answer", ["Saved.", "The West sold the most, with 93. " * 6])
+@pytest.mark.parametrize("aloud, away, tell", [(False, True, True), (False, False, False), (True, True, False)])
+def test_a_result_is_never_there_twice(ui, told, monkeypatch, answer, aloud, away, tell):  # noqa: F811
+    """Windows keeps it only for somebody who was away, and only once it has left the screen."""
+    monkeypatch.setattr(ui, "_answers_aloud", lambda: aloud)
+    ui._on_event("done", answer)
+    assert told == []
+    if not away:
+        ui.agent.takeover.last_touch = time.monotonic()
+    ui._say(""), ui._gone_unread()
+    if not ui.message.isHidden():
+        assert told == []  # the words under the bar stay longer than those in it
+        ui._put_message_away()
+    ui._gone_unread()
+    assert told == ([("Done", answer)] if tell else [])
+
+
+def test_what_cannot_be_seen_is_shown_by_windows(ui, told, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(type(ui), "isMinimized", lambda self: True)
+    ui._on_event("done", "Saved.")
+    assert told == [("Done", "Saved.")]
+    monkeypatch.setattr(type(ui), "isMinimized", lambda self: False)
+    monkeypatch.setattr(win32, "locked", lambda: True)
+    ui._on_event("done", "Sent.")
+    assert told[1:] == [("Done", "Sent.")]
+
+
+def test_a_question_calls_once_and_an_answer_ends_it(ui, monkeypatch):  # noqa: F811
+    said, locked = [], [False]
+    monkeypatch.setattr(notify, "show", lambda tray, title, text: said.append((title, text)))
+    monkeypatch.setattr(type(ui), "isMinimized", lambda self: False)
+    monkeypatch.setattr(type(ui), "isVisible", lambda self: True)
+    monkeypatch.setattr(win32, "locked", lambda: locked[0])
+    ui._on_event("question", {"text": "Which file?", "options": ["A", "B"], "rect": None})
+    assert said == [] and ui.call.isActive()  # it can be seen, so the card is enough
+    locked[0] = True
     ui._still_waiting(), ui._still_waiting()
     assert said == [("Flugs has a question", "Which file?")] and not ui.call.isActive()
     ui.settings.notify = False
@@ -296,7 +334,7 @@ def test_a_message_does_not_end_the_calling_for_an_answer(ui, monkeypatch):  # n
     ui._on_event("question", {"text": "Which file?", "options": ["A", "B"], "rect": None})
     ui._on_event("info", "I'm answering aloud, but the sound of this PC is off.")
     assert not calls and not ui._read_by_now()
-    ui.agent.takeover.last_touch -= 60  # they have gone away
+    monkeypatch.setattr(win32, "locked", lambda: True)  # they have gone away
     ui._still_waiting()
     assert calls == ["Which file?"] and not ui._read_by_now()
     ui.call.stop()

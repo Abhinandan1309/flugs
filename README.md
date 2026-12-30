@@ -1,30 +1,76 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/banner-dark.png">
-  <img src="docs/pictures/banner-light.png" width="720" alt="Flugs. Say it. Watch it happen. Stop it any time.">
+  <img src="docs/pictures/banner-light.png" width="760" alt="Flugs. Say it. Watch it happen. Stop it any time.">
 </picture>
 
+### Talk to your PC. It clicks, types and scrolls for you.
+
+An open-source computer-use app for Windows. It sees your screen and works in the programs you already have, with your own AI model.
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
+![Platform: Windows, 64-bit](https://img.shields.io/badge/Windows-64--bit-0078D4)
+![Python 3.12 to 3.14](https://img.shields.io/badge/Python-3.12_to_3.14-3776AB)
+
+**[Quick start](#quick-start)** · [Try it](#things-to-try) · [Safety](#safety) · [Privacy](#privacy) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing) · [License](#license)
+
+</div>
+
+## Demo
+
+<table>
+<tr>
+<td width="55%">
 <a href="docs/pictures/demo.mp4"><img src="docs/pictures/video.webp" width="480" alt="Flugs is told what to do, sentence by sentence. It puts two windows side by side, fills in a form from a PDF, and writes an email. While the email counts down, it is told to add Omar, and does so before sending."></a>
+</td>
+<td>
 
-<sub>[Watch it with sound](docs/pictures/demo.mp4). Flugs's real windows, with the steps acted out over made-up programs and people.</sub>
+**"Put the trip costs on the left and mail on the right."**<br>
+Two windows, side by side.
 
-**Flugs is an open-source computer-use app for Windows. Tell it what to do, by voice or by typing. It looks at your screen and does it with your mouse and keyboard, in the programs you already use.**
+**"Fill in this form from the PDF."**<br>
+It reads the PDF, fills in what it finds, and tells you what is missing.
 
-It is kept small on purpose: seeing the screen, using the mouse and keyboard, listening, and staying safe. It has no plug-ins and needs no special support from a program. You can build on it.
+**"Tell Maya it's ready."**<br>
+It writes the email, then counts down before sending.
 
-> [!IMPORTANT]
-> **You need two things: a Windows PC, and an AI model that can read pictures, running on a server with an OpenAI-compatible address.** Flugs does not include the model. The models it is made for need a server with several large GPUs. [More about the model](#the-model)
+**"Wait, add Omar."**<br>
+It adds Omar first, and then sends.
 
-[Quick start](#quick-start) · [Things to try](#things-to-try) · [Safety](#safety) · [Privacy](#privacy) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing)
+**[▶ Watch it with sound](docs/pictures/demo.mp4)** (38 seconds)
 
-- **Change your mind while it works.** Say "no, make it Friday" and it corrects the job.
-- **Take the mouse at any time.** It pauses, and goes on about 1.5 seconds after you let go.
-- **Your voice stays on your PC.** Speech becomes text there, and the sound is never saved.
-- **It checks its own steps.** After each one it looks at what changed on the screen, and tries another way if nothing did.
-- **Long jobs can go on later.** If Flugs or the PC stops in the middle, say "continue" within three days.
+</td>
+</tr>
+</table>
 
-*Flugs* (say "flooks") is German for "swiftly" or "in a flash". It is related to *Flug*, "flight", which is why the logo is a swift.
+<sub>These are the app's real windows. The steps are acted out over made-up programs and people.</sub>
+
+## Why Flugs
+
+| What you get | How it works |
+|---|---|
+| **Talk while it works** | Say "no, make it Friday" in the middle of a job, and it changes course. |
+| **You keep the mouse** | Move it, and Flugs pauses. Let go, and it goes on after about 1.5 seconds. |
+| **It waits before the final step** | 3 seconds to cancel before it sends, pays or deletes, or it waits for your click. |
+| **It checks its own work** | It looks at the screen after each step, and tries another way if nothing changed. |
+| **It talks back, and points** | Hadley, its voice, answers you. It can also circle things on the screen and explain them. |
+| **It picks up long jobs again** | If the app or the PC stops halfway, say "continue" within three days. |
+| **Your voice stays on your PC** | Speech becomes text there, and the sound is never saved. |
+| **No account, no tracking** | It connects to the model server you choose. |
+
+<div align="center">
+
+<img src="docs/pictures/cards.webp" width="760" alt="Flugs circles the tallest bar of a chart, labels it Best month: 128, and asks whether to add a forecast, with two choices and a box to type in.">
+
+<sub>"Explain the chart." Flugs circles the best month and asks what to do next.</sub>
+
+</div>
 
 ## Quick start
+
+> [!IMPORTANT]
+> **Flugs needs an AI model that can read pictures, running on a server with an OpenAI-compatible address.** The model is not included, and the ones Flugs is made for need a server with several large GPUs. [More about the model](#the-model)
 
 You need 64-bit Windows, [Python 3.12, 3.13 or 3.14](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH** when you install it; 3.15 doesn't work yet), about 2 GB of free disk space, and [a model server](#the-model).
 
@@ -82,14 +128,10 @@ Start with something that doesn't matter.
 
 Then keep talking. "Also open the calendar" adds a job.
 
-<img src="docs/pictures/cards.webp" width="800" alt="Flugs circles the tallest bar of a chart, labels it Best month: 128, and asks whether to add a forecast, with two choices and a box to type in.">
-
-<sub>It can also point at things, explain them and ask. Flugs's real windows, drawn over a made-up sheet.</sub>
-
 ## Safety
 
 > [!WARNING]
-> Flugs is experimental. It really clicks and types on your PC, with the same rights as you. It can misread a screen or do the wrong thing. Stay with it, and use a test account or a virtual machine for your first tries.
+> Flugs really clicks and types on your PC, with the same rights as you. It can misread a screen or do the wrong thing. Stay with it, and use a test account or a virtual machine for your first tries.
 
 **To stop it,** press **Esc** twice quickly, click **■**, or say "stop" while the microphone is on.
 
@@ -97,7 +139,7 @@ Then keep talking. "Also open the calendar" adds a job.
 
 <img src="docs/pictures/demo.webp" width="640" alt="Animation: Flugs writes an email reply. A card beside the Send button counts down three seconds, with a Cancel button. Then the email is sent.">
 
-**We suggest you make it wait for you at first.** Open **Settings > How it works > Before it sends, pays or deletes**, and choose **Wait for my click each time**. 
+**We suggest you make it wait for you at first.** Open **Settings > How it works > Before it sends, pays or deletes**, and choose **Wait for my click each time**.
 
 **What else it does:**
 
@@ -126,6 +168,8 @@ Then keep talking. "Also open the calendar" adds a job.
 - **An address without `https://` is not encrypted.** Use one only on a network you trust.
 
 ## How it works
+
+Flugs is kept small on purpose: seeing the screen, using the mouse and keyboard, listening, and staying safe. It has no plug-ins and needs no special support from a program, so you can build on it.
 
 ```mermaid
 flowchart LR
@@ -177,9 +221,11 @@ For code: **the model should drive.** Fixes that work in any program are welcome
 
 </details>
 
-## License and credits
+## License
 
 Copyright 2026 Abhinandan1309. Flugs is under the [Apache License 2.0](LICENSE). You may use, change and share it, also in commercial work, if you keep the license and copyright notices and say what you changed. It comes without any warranty. The license doesn't cover the Flugs name.
+
+### Credits
 
 The speech models have their own licenses, and all of them run on your PC:
 
@@ -188,3 +234,11 @@ The speech models have their own licenses, and all of them run on your PC:
 - **Telling voices apart:** [CAM++ by WeSpeaker](https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM), CC BY 4.0.
 
 The full list, with the icons and Python packages, is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Flugs is an independent project. It is not affiliated with or endorsed by the companies it names.
+
+<div align="center">
+<br>
+
+*Flugs* (say "flooks") is German for "swiftly" or "in a flash".<br>
+It is related to *Flug*, "flight", which is why the logo is a swift.
+
+</div>

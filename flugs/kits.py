@@ -21,6 +21,7 @@ WORDS = {
     "3d": r"\b3 ?d\b|rotat|\bax[ie]s\b|simulat|\bscene\b|timeline|\brender|\bcamera\b|top view|front view|side view",
     "teaching": r"\bteach|show me|\bhow (?:do|can|to|does|would)\b|guide me|walk me|\blearn\b|\bhelp me (?:with|understand)|where (?:is|are|do|can)\b|step by step",
 }
+BY_EYE = {"drawing", "marking", "3d"}  # work whose places have to be judged on the picture itself
 FOUND = {name: re.compile(words, re.I) for name, words in WORDS.items()}
 PROGRAMS = {"excel.exe": "sheets"}
 TITLES = ((re.compile(r"\.xls[xm]?\b|\bexcel\b|google sheets", re.I), "sheets"),)

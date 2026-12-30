@@ -6,8 +6,7 @@ from ctypes import wintypes as w
 
 from . import win32
 
-AWAY = 45.0  # seconds without touching the PC, in a task at least as long, before “done” is worth a notification
-UNANSWERED = 15.0  # seconds a question may wait before it is
+AWAY = 45.0  # seconds without touching the PC, in a task at least as long, before a result that nobody may have read is worth a notification
 
 
 class _Icon(ctypes.Structure):
@@ -16,11 +15,10 @@ class _Icon(ctypes.Structure):
                 ("szInfoTitle", w.WCHAR * 64), ("dwInfoFlags", w.DWORD), ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", w.HICON)]
 
 
-def worth_it(kind: str, took: float, untouched: float, hidden: bool) -> bool:
-    """Would the person otherwise miss it? Someone who is watching the screen has already seen it there."""
-    if hidden:  # put away, so there is nothing to see
-        return True
-    return took >= AWAY and untouched >= AWAY if kind == "done" else untouched >= UNANSWERED
+def missed(took: float, untouched: float) -> bool:
+    """Has a result come and gone while the person was away? Never asked while it can still be seen: the same thing twice is a nuisance,
+    and hands off the mouse says little, as whoever talks to it doesn't touch anything."""
+    return took >= AWAY and untouched >= AWAY
 
 
 def _tray_window() -> int:
