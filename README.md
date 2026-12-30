@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/banner-dark.png">
-  <img src="docs/pictures/banner-light.png" width="760" alt="Flugs. Say it. Watch it happen. Stop it any time.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/cover-dark.webp">
+  <img src="docs/pictures/cover-light.webp" width="900" alt="Flugs. Say it. Watch it happen. Someone asks for a sailboat at sunset with a red sail, and Flugs has drawn it in Paint.">
 </picture>
 
 ### Talk to your PC. It clicks, types and scrolls for you.
