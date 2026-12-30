@@ -12,7 +12,7 @@ import textwrap
 import time
 from typing import Callable
 
-from . import aim, outcome, address, arrange, dates, instant, models, safety, second, telling, unfinished, win32
+from . import aim, outcome, address, arrange, dates, instant, models, safety, second, telling, trouble, unfinished, win32
 from .apps import AppIndex
 from .everyday import everyday, spoken
 from . import ahead
@@ -703,9 +703,10 @@ class Agent:
     def _track_window(self) -> None:
         """Remember which app the person was in before they clicked on our window."""
         while True:
-            hwnd = win32.foreground()
-            if hwnd and not win32.is_own(hwnd):
-                self._last_window = hwnd
+            with trouble.kept():
+                hwnd = win32.foreground()
+                if hwnd and not win32.is_own(hwnd):
+                    self._last_window = hwnd
             time.sleep(0.1)
 
     def _note(self, line: str) -> None:
@@ -751,6 +752,7 @@ class Agent:
                 else:
                     self.emit("error", f"Something went wrong inside Flugs, so I stopped ({type(exc).__name__}: {str(exc)[:120]}). Say “continue” to go on.")
                     self._note("The task ended with an internal error")
+                    trouble.note(type(exc), exc, exc.__traceback__)
             finally:
                 win32.stay_awake(False)
                 self._at_it = False

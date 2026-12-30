@@ -5,7 +5,7 @@ import comtypes
 import pytest
 
 from flugs import __main__ as start
-from flugs import overheard
+from flugs import overheard, trouble
 from flugs.config import Settings
 from flugs.ui import SettingsDialog
 from tests.test_window import ui  # noqa: F401
@@ -32,7 +32,9 @@ def test_there_is_simply_no_name(silent):
 
 
 def test_a_fault_leaves_a_trace_without_what_was_typed(tmp_path, monkeypatch):
-    monkeypatch.setattr(start, "TROUBLE", tmp_path / "errors.txt")
+    monkeypatch.setattr(trouble, "TROUBLE", tmp_path / "errors.txt")
+    monkeypatch.setattr(trouble, "on", True)
+    monkeypatch.setattr(trouble, "_noted", {})
     try:
         raise ValueError(" ".join(("my", "secret", "words")))
     except ValueError:

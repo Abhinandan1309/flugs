@@ -12,7 +12,7 @@ from collections import deque
 from ctypes import wintypes as w
 from typing import Callable
 
-from . import win32
+from . import trouble, win32
 
 MOVE_LIMIT = 12
 VK_ESC = 0x1B
@@ -44,6 +44,9 @@ HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, w.WPARAM, w.LPARAM)
 u = win32.user32
 u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, w.HINSTANCE, w.DWORD]
 u.SetWindowsHookExW.restype = w.HHOOK
+u.UnhookWindowsHookEx.argtypes = [w.HHOOK]
+u.SetTimer.argtypes = [w.HWND, ctypes.c_size_t, w.UINT, ctypes.c_void_p]
+RENEW = 15_000  # ms after which the keyboard is listened to afresh
 u.CallNextHookEx.argtypes = [w.HHOOK, ctypes.c_int, w.WPARAM, w.LPARAM]
 u.CallNextHookEx.restype = LRESULT
 _raw = ctypes.WinDLL("user32", use_last_error=True)  # its own copy, so these signatures can't clash with another library's
@@ -106,44 +109,48 @@ class Takeover:
     def _poll(self) -> None:
         while True:
             time.sleep(0.02)
-            fire = False
-            with self._lock:
-                spot = win32.cursor()
-                if spot != self._seen_at and spot != self._baseline:  # the agent sets the baseline each time it moves the mouse itself
-                    self._touched()
-                    if not self.active:
-                        self._theirs = spot
-                self._follow(spot)
-                self._seen_at = spot
-                if self.active and time.monotonic() < self._grace:
-                    self._baseline = win32.cursor()
-                elif self.active:
-                    x, y = win32.cursor()
-                    bx, by = self._baseline
-                    fire = abs(x - bx) > MOVE_LIMIT or abs(y - by) > MOVE_LIMIT
-                    if fire and self._only_put_back(x, y):
-                        fire = False
-                        self._saw(x - bx, y - by, "put back, not a hand")
-                        self._baseline, self._jump = (x, y), None
-                    elif not fire:
-                        self._jump = None  # it is back where it was, or we have moved it since
-                    if fire and not self._by_hand(x, y):
-                        fire = False
-                        now = time.monotonic()
-                        self._strange = self._strange or (now, x, y)
-                        if now - self._strange[0] > UNMOVED:
-                            self._saw(x - bx, y - by, "another program, not a hand")
-                            self._baseline, self._jump, self._strange = (x, y), None, None
-                    else:
-                        self._strange = None
-                    fire = fire and self._goes_on(x, y)
-                    if fire:
-                        self._saw(x - bx, y - by, "paused")
-                        self._theirs = x, y
-                        self.active = False
-                        self.reason = f"mouse moved {x - bx},{y - by}"
-            if fire:
-                self.on_takeover()
+            with trouble.kept():  # this is how they stop it by hand, so it must never end
+                self._glance()
+
+    def _glance(self) -> None:
+        fire = False
+        with self._lock:
+            spot = win32.cursor()
+            if spot != self._seen_at and spot != self._baseline:  # the agent sets the baseline each time it moves the mouse itself
+                self._touched()
+                if not self.active:
+                    self._theirs = spot
+            self._follow(spot)
+            self._seen_at = spot
+            if self.active and time.monotonic() < self._grace:
+                self._baseline = win32.cursor()
+            elif self.active:
+                x, y = win32.cursor()
+                bx, by = self._baseline
+                fire = abs(x - bx) > MOVE_LIMIT or abs(y - by) > MOVE_LIMIT
+                if fire and self._only_put_back(x, y):
+                    fire = False
+                    self._saw(x - bx, y - by, "put back, not a hand")
+                    self._baseline, self._jump = (x, y), None
+                elif not fire:
+                    self._jump = None  # it is back where it was, or we have moved it since
+                if fire and not self._by_hand(x, y):
+                    fire = False
+                    now = time.monotonic()
+                    self._strange = self._strange or (now, x, y)
+                    if now - self._strange[0] > UNMOVED:
+                        self._saw(x - bx, y - by, "another program, not a hand")
+                        self._baseline, self._jump, self._strange = (x, y), None, None
+                else:
+                    self._strange = None
+                fire = fire and self._goes_on(x, y)
+                if fire:
+                    self._saw(x - bx, y - by, "paused")
+                    self._theirs = x, y
+                    self.active = False
+                    self.reason = f"mouse moved {x - bx},{y - by}"
+        if fire:
+            self.on_takeover()
 
     def _follow(self, spot: tuple[int, int]) -> None:
         now = time.monotonic()
@@ -272,18 +279,26 @@ class Takeover:
     def _messages(self) -> None:
         threading.Thread(target=self._buttons, daemon=True, name="buttons").start()
         self._proc = HOOKPROC(self._on_key)  # keep a reference or Windows calls freed memory
-        self.hook_ok = bool(u.SetWindowsHookExW(13, self._proc, None, 0))
+        hook = u.SetWindowsHookExW(13, self._proc, None, 0)
+        self.hook_ok = bool(hook)
         # Ctrl+Space is used inside Excel and code editors, so it is only taken when chosen.
         usual = [h for h in HOTKEYS if h[0] != "Ctrl+Space"]
         order = [h for h in HOTKEYS if h[0] == self.preferred] + usual
         self.hotkey = next((name for name, mods, vk in order
                             if u.RegisterHotKey(None, HOTKEY_ID, mods | 0x4000, vk)), "")
         self.ready.set()
+        u.SetTimer(None, 0, RENEW, None)
         msg = w.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:
-                self.writing(False)
-                self.on_hotkey()
+            with trouble.kept():
+                if msg.message == 0x0312:
+                    self.writing(False)
+                    self.on_hotkey()
+                elif msg.message == 0x0113 and (new := u.SetWindowsHookExW(13, self._proc, None, 0)):
+                    # Windows drops a hook that answered late a few times, as on a busy PC, and tells nobody. Esc would stay dead.
+                    if hook:
+                        u.UnhookWindowsHookEx(hook)
+                    hook, self.hook_ok = new, True
 
 
 class _Injecting:

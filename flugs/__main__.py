@@ -3,10 +3,10 @@ import os
 import sys
 import threading
 import time
-import traceback
 from pathlib import Path
 
-from . import win32
+from . import trouble, win32
+from .trouble import TROUBLE, note
 
 win32.enable_dpi_awareness()
 
@@ -64,20 +64,8 @@ def already_running(patience: float = 0.0) -> bool:
     return True
 
 
-TROUBLE = Path(__file__).resolve().parent.parent / "errors.txt"
-
-
-def note(kind, error, trace) -> None:
-    """Without a console nobody would ever see what went wrong. Only the place in the code is kept, nothing that was typed."""
-    try:
-        where = "".join(traceback.format_tb(trace))
-        old = TROUBLE.read_text("utf-8")[-20_000:] if TROUBLE.exists() else ""
-        TROUBLE.write_text(f"{old}{time.strftime('%Y-%m-%d %H:%M:%S')}\n{where}{kind.__name__}\n\n", "utf-8")
-    except OSError:
-        pass  # a folder that can't be written to
-
-
 def main() -> int:
+    trouble.on = True
     if "--admin" in sys.argv and not win32.is_admin():
         from .ui import own_program
         win32.run_as_admin(own_program(), "-m flugs --again", str(Path(__file__).resolve().parent.parent))
