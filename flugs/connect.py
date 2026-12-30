@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -15,6 +17,33 @@ ENDS = re.compile(r"/(?:chat/completions|completions|models|docs|health|chat|api
 PORTS = (8000, 30000, 8080, 11434, 1234)  # where vLLM, SGLang, Ollama, LM Studio and others usually listen
 GOOD = re.compile(r"deepseek|kimi", re.I)
 NOT_CHAT = re.compile(r"embed|rerank|bge|whisper|tts|speech", re.I)
+ONLINE = True  # whether setup offers the services below. Not where the model runs in the same building and no picture may leave it
+
+
+@dataclass(frozen=True)
+class Service:
+    """A model on the internet that anyone can use with an API key."""
+    name: str
+    url: str
+    model: str
+    keys: str  # the page where people get a key
+    quick: Callable[[str], dict]  # how it's told not to think, or as little as it can
+
+
+SERVICES = (
+    Service("DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", "https://platform.deepseek.com/api_keys", lambda model: models.DEEPSEEK_API_OFF),
+    Service("OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1214", "https://openrouter.ai/keys",
+            lambda model: models.ROUTER_LOW if models.KIMI.search(model.lower()) else models.ROUTER_OFF),
+)
+
+
+def service(url: str) -> Service | None:
+    """The service at this address, if it's one of those above."""
+    try:
+        host = urlsplit(url or "").netloc.lower()
+    except ValueError:
+        return None
+    return next((s for s in SERVICES if urlsplit(s.url).netloc == host), None)
 
 
 class NotFound(RuntimeError):
@@ -63,13 +92,20 @@ def candidates(typed: str) -> list[str]:
     return out
 
 
+def sees(model: dict) -> bool:
+    """Whether a model takes pictures, as far as its server says."""
+    about = model.get("architecture")
+    takes = model.get("input_modalities") or (about.get("input_modalities") if isinstance(about, dict) else None)
+    return not isinstance(takes, list) or "image" in takes
+
+
 def find(typed: str, key: str = "", timeout: float = 4.0) -> tuple[str, list[str]]:
     """The address that answers as a model server, and its models. Says in plain words what is wrong otherwise."""
     tries = candidates(typed)
     if not tries:
         raise NotFound("That doesn't look like a server address. It should be something like 10.0.0.5:8000.")
     page = refused = answered = unsent = False
-    http = httpx.Client(trust_env=False, timeout=httpx.Timeout(timeout, connect=min(timeout, 3)))  # not closed here: slower ones may still use it
+    http = httpx.Client(trust_env=bool(service(tries[0])), timeout=httpx.Timeout(timeout, connect=min(timeout, 3)))  # not closed here: slower ones may still use it
 
     def ask(base: str, key: str = "") -> httpx.Response | None:
         try:
@@ -92,7 +128,8 @@ def find(typed: str, key: str = "", timeout: float = 4.0) -> tuple[str, list[str
         refused = refused or r.status_code in (401, 403)
         page = page or "text/html" in r.headers.get("content-type", "")
         try:
-            names = [m["id"] for m in r.json()["data"] if isinstance(m["id"], str)] if r.status_code == 200 else []
+            listed = [m for m in r.json()["data"] if isinstance(m["id"], str)] if r.status_code == 200 else []
+            names = [m["id"] for m in [m for m in listed if sees(m)] or listed]
         except (ValueError, KeyError, TypeError):
             continue
         if names:
@@ -106,6 +143,19 @@ def find(typed: str, key: str = "", timeout: float = 4.0) -> tuple[str, list[str
     if answered:
         raise NotFound("Something answers there, but it isn't a model server, or no model is loaded.")
     raise NotFound("Nothing answers at that address. Check it, and that the model is running.")
+
+
+def try_key(url: str, key: str, model: str, timeout: float = 30.0) -> None:
+    """Asks a service on the internet for one word. Some list their models to anyone, so only this shows that the key works, that there is credit, and that the model is there."""
+    body = {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 16, **options_for({}, model, url)}
+    try:
+        r = httpx.post(url + "/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=httpx.Timeout(timeout, connect=5))
+    except httpx.HTTPError as exc:
+        raise NotFound("The service doesn't answer. Check that this PC is on the internet, then try again.") from exc
+    wrong = {401: "The service doesn't accept this key. Copy it again, all of it.", 402: "The key works, but the account has no credit left. Add some on the service's website, then try again.",
+             403: "The service refuses this key. Check on its website what the key may be used for.", 404: f"The service has no model called {model}."}
+    if r.status_code in wrong:
+        raise NotFound(wrong[r.status_code])  # anything else, such as being busy, will pass or is told when it matters
 
 
 def choose(names: list[str], wanted: str) -> str:
@@ -132,6 +182,8 @@ def named(text: str, servers: list[dict]) -> dict | None:
     return fits[0] if len(fits) == 1 else None
 
 
-def options_for(extra: dict, model: str) -> dict:
+def options_for(extra: dict, model: str, url: str = "") -> dict:
     """The usual options for this model, unless the person set others that it takes."""
+    if known := service(url):
+        return known.quick(model)
     return models.fit(extra, model) or models.quick_options(model)[0]

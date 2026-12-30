@@ -121,12 +121,17 @@ def test_no_clock_runs_while_nothing_changes(ui, monkeypatch):  # noqa: F811
         assert not ui.orb.timer.isActive() and not ui.status.timer.isActive()
 
 
-def test_the_first_start(ui, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("online", [False, True])
+def test_the_first_start(ui, monkeypatch, online):  # noqa: F811
     from flugs import ui as module
+    monkeypatch.setattr(module.connect, "ONLINE", online)
     monkeypatch.setattr(module.shortcuts, "set_up", lambda *a: None)
     monkeypatch.setattr(module.Settings, "save", lambda self: None)
     ui.settings.server_url = ""
     dialog = SettingsDialog(ui.settings, shortcut="Ctrl+Alt+Space")
+    if online:  # a service comes first there, and their own server is the last choice
+        assert not dialog.form.isRowVisible(dialog.url)
+        dialog.source.setCurrentIndex(dialog.source.count() - 1)
     assert dialog.save.text() == "Connect" and dialog.form.isRowVisible(dialog.url)
     dialog.url.setText("10.0.0.5:8000")
     dialog._show_result("http://10.0.0.5:8000/v1\nkimi", ["kimi"], "ok")

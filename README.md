@@ -7,7 +7,7 @@
 
 ### Talk to your PC. It clicks, types and scrolls for you.
 
-An open-source computer-use app for Windows. It sees your screen and works in the programs you already have, with your own AI model.
+An open-source computer-use app for Windows. It sees your screen and works in the programs you already have. Use it with an API key or your own AI model.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
 ![Platform: Windows, 64-bit](https://img.shields.io/badge/Windows-64--bit-0078D4)
@@ -57,7 +57,7 @@ It adds Omar first, and then sends.
 | **It talks back, and points** | Hadley, its voice, answers you. It can also circle things on the screen and explain them. |
 | **It picks up long jobs again** | If the app or the PC stops halfway, say "continue" within three days. |
 | **Your voice stays on your PC** | Speech becomes text there, and the sound is never saved. |
-| **No account, no tracking** | It connects to the model server you choose. |
+| **An API key is enough** | Use DeepSeek or OpenRouter, or connect your own model server. Flugs itself has no account and no tracking. |
 
 <div align="center">
 
@@ -70,9 +70,9 @@ It adds Omar first, and then sends.
 ## Quick start
 
 > [!IMPORTANT]
-> **Flugs needs an AI model that can read pictures, running on a server with an OpenAI-compatible address.** The model is not included, and the ones Flugs is made for need a server with several large GPUs. [More about the model](#the-model)
+> **Flugs needs an AI model that can read pictures.** The quickest way is an API key from DeepSeek or OpenRouter, which they charge for by use. You can also connect a model server of your own. [More about the model](#the-model)
 
-You need 64-bit Windows, [Python 3.12, 3.13 or 3.14](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH** when you install it; 3.15 doesn't work yet), about 2 GB of free disk space, and [a model server](#the-model).
+You need 64-bit Windows, [Python 3.12, 3.13 or 3.14](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH** when you install it; 3.15 doesn't work yet), about 2 GB of free disk space, and [an API key or a model server](#the-model).
 
 ```powershell
 git clone https://github.com/Abhinandan1309/flugs.git
@@ -83,7 +83,7 @@ cd flugs
 No Git? Choose **Code > Download ZIP** on this page. Right-click the zip, choose **Properties**, tick **Unblock**, and extract it to a folder that OneDrive doesn't sync. Then double-click `run.bat`.
 
 1. The first start installs what it needs into this folder. This takes a few minutes.
-2. Type your server's address, such as `10.0.0.5:8000`, and its access key if it has one. Press **Connect**. Flugs finds the model by itself.
+2. Choose **DeepSeek** or **OpenRouter** and paste your API key. **Get a key** opens the page where you make one. Or choose **My own server** and type its address, such as `10.0.0.5:8000`. Press **Connect**. Flugs finds the model by itself.
 3. Type "open Notepad and write a shopping list", or press **Mic** and say it.
 
 After that, Flugs is in the Start menu.
@@ -95,6 +95,8 @@ After that, Flugs is in the Start menu.
 
 - **"Setup didn't finish":** the lines above that message say why. Check the internet connection and open `run.bat` again. It carries on from there.
 - **Nothing appears:** open `run.bat` again. If there is a file called `errors.txt` in the folder, it shows where the program stopped.
+- **"The service doesn't accept this key":** copy the key again, all of it.
+- **"The account has no credit left":** add some on the service's website. A new account may start with none.
 - **"Nothing answers at that address":** check the address, and that the model is running.
 
 </details>
@@ -108,7 +110,18 @@ Flugs is made for these two models. You need only one.
 | **DeepSeek V4.1 Flash** | Flugs is mainly tuned for this one. [How to run it with vLLM](https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash) |
 | **Kimi K3.1 Pro** | It always thinks before it answers, so it is slower |
 
-Both are far too large for a normal PC: the DeepSeek recipe starts at four GB200 GPUs. A hosted service with the same kind of address, such as OpenRouter, may work too, but nobody has tested that yet. It would charge you for each request and see the pictures of your screen. For a service on the internet, type the whole address, starting with `https://`.
+**With an API key,** there is nothing to set up. The service sees the pictures of your screen and your requests, and charges your account there.
+
+| Service | Model Flugs starts with | Get a key | Prices |
+|---|---|---|---|
+| **DeepSeek** | `deepseek-flash`, which is DeepSeek V4.1 Flash | [API keys](https://platform.deepseek.com/api_keys) | [DeepSeek's prices](https://api-docs.deepseek.com/quick_start/pricing) |
+| **OpenRouter** | `deepseek/deepseek-v4.1-flash-1214`. You can choose Kimi instead under **Settings > Model** | [API keys](https://openrouter.ai/keys) | [OpenRouter's prices](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) |
+
+This is new. It has been tested with stand-ins for both services, but not yet with a paid key, so please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues).
+
+Every step sends a new picture, so a long job costs more than a short one. Set a spending limit on the service's website if it offers one.
+
+**On your own server,** nothing leaves your network, but both models are far too large for a normal PC: the DeepSeek recipe starts at four GB200 GPUs. Any server with an OpenAI-compatible address works. For another service on the internet, choose **My own server** and type the whole address, starting with `https://`.
 
 Other models that read pictures may connect, but none has been tested. If you try one, please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues). `check.bat` measures how fast your server answers and how well the model aims.
 
@@ -154,17 +167,17 @@ Then keep talking. "Also open the calendar" adds a job.
 
 ## Privacy
 
-**Whoever runs the model server can see what is on your screen.** Use a server you trust, and close private things first.
+**Whoever runs the model can see what is on your screen.** With an API key, that is DeepSeek, or OpenRouter and the company it passes your request to. Use one you trust, and close private things first.
 
 | What | Where it goes |
 |---|---|
 | Your voice | Nowhere. It becomes text on your PC, and the sound isn't saved. **Only listen to my voice** keeps a description of your voice in numbers, on this PC only |
-| Pictures of your screen, your words, and text from open windows and files | To the model server you chose |
-| The server's access key | Kept in Windows Credential Manager, and sent only to that server |
+| Pictures of your screen, your words, and text from open windows and files | To the service or model server you chose |
+| Your API key | Kept in Windows Credential Manager, and sent only to the service or server it belongs to |
 | Settings, names of buttons it has learned, and unfinished jobs | Files in Flugs's own folder. Keep it out of OneDrive, which would copy them to the cloud |
 
-- **Flugs has no account, no usage tracking and no automatic updates.** Apart from your model server, it goes online by itself only to install its Python packages and to download the two speech models. Your browser and other programs still go online as usual when it uses them for you.
-- **When you start talking, a picture of the screen is sent at once,** so that the answer comes sooner. You can turn this off under **Settings > Model > Advanced**.
+- **Flugs has no account, no usage tracking and no automatic updates.** Apart from your model, it goes online by itself only to install its Python packages and to download the two speech models. Your browser and other programs still go online as usual when it uses them for you.
+- **When you start talking, a picture of the screen is sent at once,** so that the answer comes sooner. With DeepSeek or OpenRouter this is off, and pictures are sent only once you have asked for something. You can change it under **Settings > Model > Advanced**.
 - **An address without `https://` is not encrypted.** Use one only on a network you trust.
 
 ## How it works
@@ -174,7 +187,7 @@ Flugs is kept small on purpose: seeing the screen, using the mouse and keyboard,
 ```mermaid
 flowchart LR
     You(["You speak or type"]) --> App["Flugs<br/>on your PC"]
-    App -- "your words and<br/>what is on the screen" --> Model["Your model server"]
+    App -- "your words and<br/>what is on the screen" --> Model["The model you chose"]
     Model -- "the next steps" --> Check{"Is it a<br/>final step?"}
     Check -- "no" --> Do["Mouse and keyboard"]
     Check -- "yes" --> Wait["3 seconds to cancel,<br/>or wait for your click"]

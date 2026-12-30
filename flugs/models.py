@@ -25,6 +25,8 @@ def thinks(extra: dict) -> bool:
 DEEPSEEK_API_OFF = {"thinking": {"type": "disabled"}}
 EFFORT_NONE = {"reasoning_effort": "none"}
 EFFORT_LOW = {"reasoning_effort": "low"}
+ROUTER_OFF = {"reasoning": {"effort": "none"}}  # openrouter.ai/docs, the same for every model that can stop
+ROUTER_LOW = {"reasoning": {"effort": "low"}}
 
 
 def quick_options(model: str) -> list[dict]:
@@ -56,6 +58,10 @@ def careful(extra: dict) -> dict | None:
             return {**extra, "chat_template_kwargs": {**kwargs, "thinking": True, "reasoning_effort": 25}}
         if kwargs.get("enable_thinking") is False:
             return {**extra, "chat_template_kwargs": {**kwargs, "enable_thinking": True}}
+    if extra.get("reasoning") == {"effort": "none"}:
+        return {**extra, **ROUTER_LOW}
+    if extra.get("reasoning") == {"effort": "low"}:
+        return {**extra, "reasoning": {"effort": "high"}}
     if extra.get("thinking") == {"type": "disabled"}:
         return {**extra, "thinking": {"type": "enabled"}, "reasoning_effort": "low"}
     if extra.get("reasoning_effort") == "none":

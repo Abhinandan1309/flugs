@@ -14,7 +14,7 @@ from typing import Iterator
 
 import httpx
 
-from . import forgive, form, models
+from . import connect, forgive, form, models
 from .config import Settings
 
 JSON_ACTIONS = """Actions, as JSON objects:
@@ -479,7 +479,7 @@ class _Refused(Exception):
 
 
 TOO_LONG = re.compile(r"context (?:length|window|size)|maximum (?:context|input|number of tokens)|too many tokens|prompt is too long|reduce the length", re.I)
-OPTIONAL = ("temperature", "max_tokens", "chat_template_kwargs", "thinking", "reasoning_effort")
+OPTIONAL = ("temperature", "max_tokens", "chat_template_kwargs", "thinking", "reasoning_effort", "reasoning")
 BUSY = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 PAUSES = (0.4, 1.2, 3.0)
 ACTS = re.compile(r'\s*(?:```\w*\s*)?(?:\[\s*)?(?:\{\s*"do"|(?:click|type|key|open|done|find|look|scroll|switch)\b)')
@@ -498,7 +498,8 @@ class Brain:
         self.probing = ""  # the grammar of a check
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         # Servers nearby are reached directly, never through an internet proxy.
-        self.http = httpx.Client(headers=headers, trust_env=False, verify=certificates(),
+        self.http = httpx.Client(headers=headers, trust_env=bool(connect.service(settings.server_url)),  # which may need one
+                                 verify=certificates(),
                                  timeout=httpx.Timeout(120, connect=5),
                                  limits=httpx.Limits(keepalive_expiry=120))
 
@@ -684,7 +685,8 @@ def _readable(detail: str) -> str:
 
 
 def _status(code: int) -> str:
-    return {401: "The model server rejected the access key.", 403: "The model server refused access.",
+    return {401: "The model server rejected the access key.", 402: "There is no credit left on the account for the model. Add some on the service's website, then try again.",
+            403: "The model server refused access.",
             404: "The model server doesn't know that address or model. Check both in Settings.",
             405: "The model server doesn't take requests at that address. Check it in Settings; it usually ends in /v1.",
             429: "The model server is too busy right now. Try again in a moment.", 502: "The model server isn't running behind its address yet.",

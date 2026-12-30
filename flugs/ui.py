@@ -253,6 +253,11 @@ class SettingsDialog(QDialog):
     def _parts(self) -> None:
         """Everything that can be set."""
         settings = self.settings
+        self.source = self._choice([*((f"{s.name}, with an API key", s.url) for s in connect.SERVICES), ("My own server", "")],
+                                   known.url if (known := connect.service(settings.server_url)) else "" if settings.server_url else connect.SERVICES[0].url)
+        self.source.currentIndexChanged.connect(self._from)
+        self.privacy, self.key_page = QLabel("", objectName="help", wordWrap=True), button("Get a key", "flat")
+        self.key_page.clicked.connect(lambda: os.startfile(connect.service(self.source.currentData()).keys))
         self.url = QLineEdit(settings.server_url, placeholderText="Such as 10.0.0.5:8000")
         self.url.returnPressed.connect(self._done)
         self.model = ModelBox(settings.model)
@@ -333,12 +338,18 @@ class SettingsDialog(QDialog):
         count = len(self.settings.memory)
         work.add("Forget what I asked it to remember", self.forget, f"{count} thing{'s' * (count != 1)} remembered" if count else "Nothing remembered yet")
         model.add("Connected to", self.server_row)
+        if connect.ONLINE:
+            model.add("Use a model from", self.source)
         model.add("Server address", self.url)
-        model.add("Access key", self.key)
+        model.add("API key" if connect.ONLINE else "Access key", self.key)
         model.add("Model", self.model)
         model.add("Model speed", self.model_speed)
-        for part, on in ((self.server_row, True), (self.url, False), (self.key, False)):
+        for part, on in ((self.server_row, True), (self.url, False), (self.key, False), *(((self.source, False),) if connect.ONLINE else ())):
             model.setRowVisible(part, on)
+        if connect.ONLINE:
+            self._about_service(model.col)
+            self.privacy.hide()
+            self.key_page.hide()
         self.form = model
         for name, part, note in (
                 ("Look at the screen as soon as I start talking", self.ahead, "Quicker, but the model server gets a picture of the screen even if you then ask for nothing"),
@@ -364,12 +375,17 @@ class SettingsDialog(QDialog):
 
     def _welcome(self) -> None:
         """The first time: hello, the one thing that can't be worked out, and how to call it."""
-        page, col = self._greeting("Hello, I'm Flugs", "Tell me what to do on this PC, in your own words. First, where is your model server?")
+        page, col = self._greeting("Hello, I'm Flugs", "Tell me what to do on this PC, in your own words. First, " + ("which model should I use?" if connect.ONLINE else "where is your model server?"))
         self.form = Rows()
+        if connect.ONLINE:
+            self.form.add("Use a model from", self.source)
         self.form.add("Server address", self.url)
-        self.form.add("Access key", self.key)
+        self.form.add("API key" if connect.ONLINE else "Access key", self.key)
         self.at.hide()
         col.addWidget(self.form)
+        if connect.ONLINE:
+            self._about_service(col)
+            self._from()
         self.pages.addWidget(page)
         self.last, col = self._greeting(f"Press {self.opens_with or 'the shortcut'}", "Then say or type what you need. Press Esc at any time to stop me.")
         keys = QHBoxLayout()
@@ -383,6 +399,33 @@ class SettingsDialog(QDialog):
         col.addSpacing(6)
         col.addWidget(example)
         self.pages.addWidget(self.last)
+
+    def _about_service(self, col: QVBoxLayout) -> None:
+        col.addWidget(self.privacy)
+        col.addWidget(self.key_page, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _from(self) -> None:
+        """Shows only what is needed for a service, or for their own server, and says where the pictures go before anything is sent."""
+        known = connect.service(self.source.currentData())
+        self.form.setRowVisible(self.url, not known)
+        self.privacy.setVisible(bool(known))
+        self.key_page.setVisible(bool(known))
+        if known:
+            self.privacy.setText(f"While Flugs works, pictures of your screen and your requests go to {known.name}. They charge your account there for what you use.")
+            self.url.setText(known.url)
+        elif connect.service(self.url.text()):
+            self.url.clear()
+        saved = get_key(self.url.text().strip())
+        self.key.setPlaceholderText("Saved. Type to replace it" if saved else "Paste it here" if known else "Leave empty if the server has none")
+        self._tell("")
+        self.privacy.ensurePolished()
+        self.privacy.setMinimumHeight(self.privacy.heightForWidth(self.width() - 52) if known else 0)
+        self._fit()
+
+    def _fit(self) -> None:
+        """As tall as what it shows: a window that is already open doesn't follow by itself, and would squeeze the rows."""
+        self.layout().activate()
+        self.resize(self.width(), max(self.sizeHint().height(), self.minimumSizeHint().height(), self.layout().totalHeightForWidth(self.width())))
 
     @staticmethod
     def _greeting(title_: str, text: str) -> tuple[QWidget, QVBoxLayout]:
@@ -413,9 +456,11 @@ class SettingsDialog(QDialog):
         if self.settings.server_url:
             self._turn_to(3)
             self.form.setRowVisible(self.server_row, False)
-        for part in (self.url, self.key):
+        for part in (self.url, self.key, *((self.source,) if connect.ONLINE else ())):
             self.form.setRowVisible(part, True)
-        self.url.setFocus()
+        if connect.ONLINE:
+            self._from()
+        (self.key if self.url.isHidden() or not self.form.isRowVisible(self.url) else self.url).setFocus()
         self.url.selectAll()
 
     def _tell(self, text: str) -> None:
@@ -472,17 +517,26 @@ class SettingsDialog(QDialog):
                            "review_seconds": 0.0 if self.before.currentData() == "go" else self.settings.review_seconds or 3.0,
                            "instructions": self.instructions.toPlainText().strip()[:4000]}
 
+    def _typed_key(self) -> str:
+        return re.sub(r"^bearer\s+", "", self.key.text().strip(), flags=re.I)  # some pages show it with that word in front
+
     def _done(self) -> None:
         """Save. If the server has changed, find it first and fill in what the person needn't know."""
         s = self._read()
         if not s or not self.save.isEnabled():
             return
-        key = self.key.text().strip()
+        key = self._typed_key()
         if (s.server_url, s.model) == (self.settings.server_url, self.settings.model) and not key and s.server_url:
             self._save()
             return
         same = s.server_url == self.settings.server_url
         key = key or get_key(s.server_url)
+        service = connect.service(s.server_url)
+        if service and not key:
+            self._tell(f"{service.name} needs an API key. “Get a key” opens the page where you make one.")
+            self.key.setFocus()
+            return
+        wanted = service.model if service and not same else s.model
         self.anyway.hide()
         self.save.setEnabled(False)
         self._tell("Connecting…")
@@ -490,11 +544,13 @@ class SettingsDialog(QDialog):
         def work():
             try:
                 url, names = connect.find(s.server_url, key)
-                model = connect.choose(names, s.model)
+                model = connect.choose(names, wanted)
+                if service and not (same and s.model not in names):
+                    connect.try_key(url, key, model)
                 if same and s.model not in names:
-                    out = (f"This server has no model called {s.model}. It has: {', '.join(names[:8])}.", names, "")
+                    out = (f"This server has no model called {s.model}{' that can read pictures' if service else ''}. It has: {', '.join(names[:8])}.", names, "")
                 else:
-                    out = (f"{url}\n{model}", names, "ok" if is_private_host(url) else "outside")
+                    out = (f"{url}\n{model}", names, "service" if service else "ok" if is_private_host(url) else "outside")
             except connect.NotFound as exc:
                 out = (str(exc), [], "")
             except Exception as exc:
@@ -522,8 +578,10 @@ class SettingsDialog(QDialog):
             extra = json.loads(self.extra.toPlainText().strip() or "{}")
         except ValueError:
             extra = {}
-        extra = known["extra_body"] if known else connect.options_for(extra, model)
+        extra = known["extra_body"] if known else connect.options_for(extra, model, url)
         self.extra.setPlainText(json.dumps(extra))
+        if how == "service" and not known:
+            self.ahead.setChecked(False)  # it's paid for and outside, so no picture goes out before they have asked for something
         if how == "outside":
             self._tell(f"Connected to {connect.short_name(model)}. But this address is outside your own network, "
                                 "so pictures of your screen would leave it.")
@@ -536,7 +594,7 @@ class SettingsDialog(QDialog):
         if not s:
             return
         try:
-            if key := self.key.text().strip():
+            if key := self._typed_key():
                 set_key(key, s.server_url)
             if (known := s.profile()) and (s.server_url, s.model) != (self.settings.server_url, self.settings.model):
                 s.use(known)
