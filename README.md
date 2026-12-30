@@ -22,7 +22,7 @@ An open-source computer-use app for Windows. It sees your screen and works in th
 <table>
 <tr>
 <td width="55%">
-<a href="docs/pictures/demo.mp4"><img src="docs/pictures/video.webp" width="480" alt="Flugs is told what to do, sentence by sentence. It puts two windows side by side, fills in a form from a PDF, and writes an email. While the email counts down, it is told to add Omar, and does so before sending."></a>
+<a href="https://cdn.jsdelivr.net/gh/Abhinandan1309/flugs@v1.0.0/docs/pictures/demo.mp4"><img src="docs/pictures/video.webp" width="480" alt="Flugs is told what to do, sentence by sentence. It puts two windows side by side, fills in a form from a PDF, and writes an email. While the email counts down, it is told to add Omar, and does so before sending."></a>
 </td>
 <td>
 
@@ -38,7 +38,7 @@ It writes the email, then counts down before sending.
 **"Wait, add Omar."**<br>
 It adds Omar first, and then sends.
 
-**[▶ Watch it with sound](docs/pictures/demo.mp4)** (38 seconds)
+**[▶ Watch it with sound](https://cdn.jsdelivr.net/gh/Abhinandan1309/flugs@v1.0.0/docs/pictures/demo.mp4)** (38 seconds)
 
 </td>
 </tr>
