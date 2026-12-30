@@ -105,7 +105,7 @@ After that, Flugs is in the Start menu.
 
 You choose the model. Flugs is built to work with **any model that can read pictures and has an OpenAI-compatible address**, on the internet or on your own server.
 
-How well it works depends on the model: it has to understand a screen and point at the right place. Most of the development so far was done with DeepSeek V4.1 Flash, so if you use another one, please [tell us how it went](https://github.com/Abhinandan1309/flugs/issues). `check.bat` measures how fast your model answers and how well it aims.
+How well it works depends on the model: it has to understand a screen and point at the right place. `check.bat` measures how fast your model answers and how well it aims.
 
 **With an API key,** there is nothing to set up. The service sees the pictures of your screen and your requests, and charges your account there.
 
