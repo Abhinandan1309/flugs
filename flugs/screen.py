@@ -125,6 +125,7 @@ class ScreenWatcher:
         self.size = (0, 0)
         self.version = 0
         self.small: np.ndarray | None = None  # the newest capture, for noticing small changes
+        self.taken = 0.0  # when that one was begun
         self._motion: Motion | None = None
         self._news: deque = deque(maxlen=100)  # the newest versions, and where on the screen each of them differed from the one before
         self.captures = 0
@@ -163,7 +164,7 @@ class ScreenWatcher:
                             motion, before = Motion(), box  # another screen is news, however alike it looks
                         moved = motion.changed(shrink(shot.raw, shot.size))
                         failed = 0
-                        self.small, self._motion = motion.last, motion
+                        self.small, self._motion, self.taken = motion.last, motion, started
                         self._keep(shot, box, moved, started, motion.stirs, motion.where)
                         stop.wait(max(0.002, 1 / self.fps - (time.monotonic() - started)))
             except Exception as exc:  # locked screen, display change. Opening and closing the camera can fail then too, and this thread has to go on
@@ -246,6 +247,15 @@ class ScreenWatcher:
     def playing(self) -> np.ndarray | None:
         motion = self._motion
         return motion.playing() if motion else None
+
+    def since(self, when: float, timeout: float = 0.08) -> np.ndarray | None:
+        """The newest capture, once there is one from after that moment. None if none comes in time."""
+        end = time.monotonic() + timeout
+        while self.taken <= when:
+            if time.monotonic() > end:
+                return None
+            time.sleep(0.004)
+        return self.small
 
     def specks(self, before: np.ndarray | None) -> int:
         """How much differs from an earlier capture, leaving out videos and the taskbar with its clock."""

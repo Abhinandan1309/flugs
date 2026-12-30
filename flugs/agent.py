@@ -213,6 +213,8 @@ class Agent:
         self._acted_on: Observation | None = None  # the screen that the last steps were taken on, until their effect has been told
         self._effect = ""  # what the last steps changed
         self._came_of: outcome.Answer | None = None  # what came of them so far. It is looked at again until the next step
+        self._used: list[Element] = []  # the controls that the steps since the last look were done with
+        self._press: outcome.Press | None = None  # the last step, if it pressed a button after others had changed the screen
         self._failed, self._playing = False, None  # whether nothing but a failed step was tried, and where a video was playing then
         self._idle, self._idle_since, self._idle_told = 0, 0.0, 0  # replies in a row that only looked, on a screen that stays the same
         self.auto_aim = False  # the real app measures how the model aims, once for each screen size
@@ -2136,6 +2138,10 @@ class Agent:
                     if self._acted_on is None and kind != "wait":  # what the last step drew or loaded must have come to rest to be told from a video
                         self._failed, self._playing = True, self.watcher.playing() if begun - self._acted > 0.5 else None
                     self.executor.by_eye, pressed = None, win32.presses
+                    here = obs.by_id.get(action.get("id"))
+                    used = self._used if self._acted_on is not None else []
+                    button, self._used = here if kind == "click" and self._acted_on is not None else None, [*used, here] if here else used
+                    self._press = outcome.Press(self.watcher.since(self._acted), button, self.executor.last_box(obs), used) if button and button.name and button.kind in ("button", "splitbutton", "link") else None
                     try:
                         result = self.executor.run(action, obs)
                         if asked and (name := self._named_by(obs.window.hwnd, said, bare, place(obs.window))):
@@ -2262,7 +2268,7 @@ class Agent:
     def _all_shown(self, wrote: list[str], obs: Observation) -> bool:
         """Is it plain to see that a long run of steps worked? The screen has answered, and every text stands in a box of its own.
         Then the next reply needs no thought beforehand; “done” is checked as always."""
-        if self._came_of is None or self._came_of.effect == outcome.NOTHING or self._failed:
+        if self._came_of is None or self._came_of.effect == outcome.NOTHING or self._came_of.unheard or self._failed:
             return False
         boxes = [e.value.casefold().strip() for e in obs.elements if e.kind in ("edit", "document", "combobox", "cell") and e.value]
         return all(boxes.count(t.strip()) >= wrote.count(t) if len(t) < 60 else any(t.strip()[:60] in b for b in boxes) for t in wrote)
@@ -2271,7 +2277,7 @@ class Agent:
         """What came of the last steps, in one line that is put right at every look until something else is done."""
         if self._acted_on is not None:
             self.history = [h.removesuffix(missed.SAID) for h in self.history]  # that cross isn't on the picture any more
-            self._came_of, self._acted_on = outcome.Answer(self._acted_on, self._acted, self._failed, self._playing), None
+            self._came_of, self._acted_on = outcome.Answer(self._acted_on, self._acted, self._failed, self._playing, self._press), None
         if not (answer := self._came_of):
             return
         line = answer.look(obs, time.monotonic(), self._as_seen(obs.size), self.watcher.playing())

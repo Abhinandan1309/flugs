@@ -1663,6 +1663,10 @@ class Executor:
             time.sleep(0.03)
         return ""
 
+    def last_box(self, obs: Observation) -> Element | None:
+        """The box in this window that was written in last."""
+        return self._box[1] if self._box[0] == obs.window.hwnd else None
+
     def _not_twice(self, win: win32.Window, text: str, focused: list[Element] | None) -> bool:
         """A model that overlooks what it has just typed would type it again. That a box holds exactly this text is said each time.
         True if all of it was to be replaced by the same: then it is as they want it, and the steps after it, such as saving, go on.
