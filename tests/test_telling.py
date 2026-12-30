@@ -285,3 +285,18 @@ def test_a_step_that_was_not_announced_is_still_told(ui):  # noqa: F811
     ui._on_event("doing", "")
     ui._on_event("did", "Moved the window")
     assert ui.job.toolTip().endswith("Moved the window")
+
+
+def test_a_message_does_not_end_the_calling_for_an_answer(ui, monkeypatch):  # noqa: F811
+    from flugs import notify
+    calls = []
+    monkeypatch.setattr(notify, "show", lambda tray, title, text: calls.append(text))
+    monkeypatch.setattr(ui, "isVisible", lambda: True)
+    ui.agent.takeover.last_touch = time.monotonic()
+    ui._on_event("question", {"text": "Which file?", "options": ["A", "B"], "rect": None})
+    ui._on_event("info", "I'm answering aloud, but the sound of this PC is off.")
+    assert not calls and not ui._read_by_now()
+    ui.agent.takeover.last_touch -= 60  # they have gone away
+    ui._still_waiting()
+    assert calls == ["Which file?"] and not ui._read_by_now()
+    ui.call.stop()

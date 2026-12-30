@@ -116,7 +116,7 @@ How to work:
 - In Excel, go to any cell by pressing ctrl+g, typing its address such as B7, and pressing enter. Typing a tab moves right and a new line moves down to where the row began, so type a whole table in one go. Use formulas for totals and anything worked out, never sums of your own, so they stay right when a number changes. Before saving, press enter to finish the cell, then look for errors such as #REF! or a column of ####, which is only too narrow.
 - To draw a picture in a paint program, first decide where each thing goes, so that things stand beside or behind each other and never cross by mistake. Work from large to small: the big shapes, then the details. Either draw outlines, where lines of what is behind stop where something in front begins, or paint solid colours from back to front, so that what is in front covers the rest, with thin lines last. After you choose a tool, make one stroke and look whether it comes out as you meant. Then do all strokes of that kind and colour in one reply, and look again. Change tools as little as you can: simplest is one pencil or brush for everything, which follows drag with points. A box is five points, a triangle four, a circle about twenty. A shape tool draws its own shape from corner to corner, with x, y, to_x and to_y. Keep it all inside the picture; its place is given above the controls. To colour in outlines, click the fill tool once, then for each colour click inside the closed outlines. If a stroke came out wrong, undo only that one at once and do it differently; paint over an older mistake. If a stroke left nothing, there is nothing to undo. What is drawn is colour in one picture and no thing of its own: to resize, move or copy a part of it, choose the selecting tool, drag a box around that part, and then drag a corner of that box, or its middle to move it. A resize button or the edge of the picture changes the whole picture. Stop when all that was asked for is there, and say so plainly if it falls short.
 - In 3D, simulation and video programs, set exact amounts in their number boxes, and use their own buttons for a front, side or top view. If only dragging works, drag once, read what the number says now, work out how far one drag goes, and correct it with a second drag.
-- The user may speak in pieces and change their mind midway. The newest words win. If they correct something you have already done, such as a wrong name or number, put that right first, then go on. But when they add a second, separate request while you work, do both: finish what you began, then the new one, unless their words mean that it comes first or that they want no more of the old one. The app then lists the requests with numbers. Keep them apart, and never put one person's message, file or number into another's. Say done with "for" and its number as soon as one is finished, and go on with the next in the same reply. While one only has to wait, such as for a build to finish, work on another. But if one is stuck, stop there and ask the user about it, and leave its windows as they are; never go back to an older request instead.
+- The user may speak in pieces and change their mind midway. The newest words win. If they correct something you have already done, such as a wrong name or number, put that right first, then go on. When they ask for something separate while you work, the newest comes first, and the older one is put aside until they say continue. Only if their words want both, such as "also" or "after that", do both. The app lists the requests with numbers. Keep them apart, and never put one person's message, file or number into another's. Say done with "for" and its number as soon as one is finished, and go on with the next in the same reply. While one only has to wait, such as for a build to finish, work on another. But if one is stuck, stop there and ask the user about it, and leave its windows as they are; never go back to an older request instead.
 - When the user asks for something new in more than a few words, name the job in the first step of your reply, in two to five words that they will see while you work: {"do":"open","name":"Paint","job":"Shrink the house"}.
 - For a long job, such as one with several parts, several apps, or many items to go through, begin your first reply with a plan of short steps, and start on the first step in that same reply. Tick each step as soon as the screen shows that it worked, together with your next actions. Change the plan when things turn out differently. Short tasks need no plan.
 - What you saw on an earlier screen is gone once you leave it. So before leaving a page or document, keep every figure, name, date or link you will need, with where it came from.
@@ -534,10 +534,10 @@ class Brain:
             raise BrainError(f"Can't reach the model server. Check that it is running and that its address in Settings is right ({type(exc).__name__}).") from exc
 
     def stream(self, messages: list[dict], careful: bool = False) -> Iterator[str]:
-        """Yields reply text as it arrives. `careful` lets the model think for a moment first."""
+        """Yields reply text as it arrives, and nothing (“”) for each piece of thought, so that whoever reads it can stop then too.
+        `careful` lets the model think for a moment first."""
         for kind, text in self.pieces(messages, careful):
-            if kind == "text":
-                yield text
+            yield text if kind == "text" else ""
 
     def _body(self, messages: list[dict], careful: bool) -> dict:
         usual = models.fit(self.s.extra_body, self.s.model)
@@ -609,7 +609,7 @@ class Brain:
                                      f"“This model can read images” in Settings. {_readable(exc.detail)}") from exc
                 else:
                     raise (Unreachable if exc.code in BUSY else BrainError)(f"{_status(exc.code)} {_readable(exc.detail)}".strip()) from exc
-            except httpx.TimeoutException as exc:
+            except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:  # not finding the way there is tried again, as below
                 raise (ReplyLost if begun else Unreachable)("The model server took too long to answer.") from exc
             except (httpx.HTTPError, httpx.InvalidURL) as exc:
                 if begun:
@@ -641,8 +641,11 @@ class Brain:
                 if not data:
                     continue
                 chunk = json.loads(data)
-                if chunk.get("error"):
-                    raise BrainError(f"The model server reported an error: {chunk['error']}")
+                if error := chunk.get("error"):  # after a good beginning, such as when the engine behind it starts again
+                    if spoke or thoughts:
+                        raise ReplyLost(f"The model server reported an error: {error}")
+                    code = error.get("code") if isinstance(error, dict) else None
+                    raise _Refused(code if type(code) is int and code >= 400 else 503, str(error)[:600], 0.0)
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
                     if thought := delta.get("reasoning_content") or delta.get("reasoning"):

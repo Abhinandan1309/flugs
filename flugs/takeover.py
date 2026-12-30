@@ -21,14 +21,22 @@ HOTKEY_ID = 1
 HOTKEYS = (("Ctrl+Alt+Space", 1 | 2, 0x20), ("Ctrl+Shift+Space", 2 | 4, 0x20), ("Ctrl+Alt+D", 1 | 2, 0x44),
            ("Ctrl+Space", 2, 0x20))
 LATE = 2.0  # seconds after which a place we put the pointer can't come back any more
+TREMBLE, STEADY = 4, 4.0  # pixels that a mouse may tremble by itself, and seconds of nothing but that after which nobody is holding it
+UNMOVED = 0.15  # seconds in which Windows would have told of a hand, if one had moved the pointer
 LONE = 0.12  # seconds in which a hand that moves the mouse over a remote connection is seen to go on
 PUSH = 24  # pixels by which a hand has to pull the pointer off a line that is being drawn
+TYPING_HOLD = 4.0  # seconds after the last key in a window of ours in which the keyboard stays with them
+ENTER, MODIFIERS = 0x0D, (0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6))
 GRACE = 0.4  # after starting, let the hand that pressed the button come to rest
 
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [("vkCode", w.DWORD), ("scanCode", w.DWORD), ("flags", w.DWORD),
                 ("time", w.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [("page", w.USHORT), ("usage", w.USHORT), ("flags", w.DWORD), ("target", w.HWND)]
 
 
 LRESULT = ctypes.c_ssize_t
@@ -38,6 +46,20 @@ u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, w.HINSTANCE, w.DWORD]
 u.SetWindowsHookExW.restype = w.HHOOK
 u.CallNextHookEx.argtypes = [w.HHOOK, ctypes.c_int, w.WPARAM, w.LPARAM]
 u.CallNextHookEx.restype = LRESULT
+_raw = ctypes.WinDLL("user32", use_last_error=True)  # its own copy, so these signatures can't clash with another library's
+_raw.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[ctypes.c_int] * 4, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]
+_raw.CreateWindowExW.restype = w.HWND
+_raw.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWINPUTDEVICE), w.UINT, w.UINT]
+_raw.GetRawInputData.argtypes = [w.HANDLE, w.UINT, w.LPVOID, ctypes.POINTER(w.UINT), w.UINT]
+_raw.GetRawInputData.restype = w.UINT
+_raw.GetMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]
+_raw.DispatchMessageW.argtypes = [ctypes.POINTER(w.MSG)]
+HEADER = ctypes.sizeof(w.DWORD) * 2 + ctypes.sizeof(ctypes.c_void_p) * 2  # of what Windows tells about one movement or press
+
+
+def pressed_or_turned(report: bytes) -> bool:
+    """Whether the mouse tells of a button or the wheel there, and not only of a movement."""
+    return report[:4] == bytes(4) and any(report[HEADER + 4:HEADER + 6])
 
 
 class Takeover:
@@ -56,6 +78,11 @@ class Takeover:
         self.reason = ""  # what the last takeover was: never which key
         self._jump: tuple[float, int, int] | None = None  # a movement from far away that hasn't gone on yet
         self._pulled = 0
+        self._still = self._seen_at  # around here the pointer stays, but for trembling
+        self._stirred = self._trembled = 0.0  # when it last really went somewhere, and when it only trembled
+        self._strange: tuple[float, int, int] | None = None  # since when the pointer is somewhere else without any input that explains it, and where
+        self._used = 0.0  # when a button or the wheel was used last
+        self.writing: Callable[[bool], None] = lambda on: None  # they type in a window of ours, or have finished
         self.seen: deque[str] = deque(maxlen=8)  # the last movements and what was made of them, for the details in the activity list
 
     def start(self) -> None:
@@ -86,6 +113,7 @@ class Takeover:
                     self._touched()
                     if not self.active:
                         self._theirs = spot
+                self._follow(spot)
                 self._seen_at = spot
                 if self.active and time.monotonic() < self._grace:
                     self._baseline = win32.cursor()
@@ -97,6 +125,17 @@ class Takeover:
                         fire = False
                         self._saw(x - bx, y - by, "put back, not a hand")
                         self._baseline, self._jump = (x, y), None
+                    elif not fire:
+                        self._jump = None  # it is back where it was, or we have moved it since
+                    if fire and not self._by_hand(x, y):
+                        fire = False
+                        now = time.monotonic()
+                        self._strange = self._strange or (now, x, y)
+                        if now - self._strange[0] > UNMOVED:
+                            self._saw(x - bx, y - by, "another program, not a hand")
+                            self._baseline, self._jump, self._strange = (x, y), None, None
+                    else:
+                        self._strange = None
                     fire = fire and self._goes_on(x, y)
                     if fire:
                         self._saw(x - bx, y - by, "paused")
@@ -105,6 +144,28 @@ class Takeover:
                         self.reason = f"mouse moved {x - bx},{y - by}"
             if fire:
                 self.on_takeover()
+
+    def _follow(self, spot: tuple[int, int]) -> None:
+        now = time.monotonic()
+        if max(abs(a - b) for a, b in zip(spot, self._still)) > TREMBLE:
+            self._still, self._stirred = spot, now
+        elif spot != self._seen_at:
+            self._trembled = now
+
+    def let_go(self) -> float:
+        """Seconds since they last did something. A mouse that trembles where it lies is nobody, though Windows calls it input.
+        Whoever reads with the wheel or clicks in one place is somebody, though the pointer hardly moves then."""
+        idle, now = win32.idle_seconds(), time.monotonic()
+        steady = now - max(self._stirred, self.last_key, self._used)
+        return max(idle, steady) if steady > STEADY and now - self._trembled < STEADY else idle
+
+    def _by_hand(self, x: int, y: int) -> bool:
+        """Windows knows when there was input. If the last was our own or long ago, a program has moved the pointer, as some do to a button.
+        While we type, though, the last is always our own. Keys don't move the pointer, and a program puts it somewhere in one go: if it goes on, it's a hand."""
+        idle = win32.idle_seconds()
+        if idle >= UNMOVED:
+            return False
+        return time.monotonic() - idle > win32.sent_last + 0.03 or bool(self._strange) and max(abs(x - self._strange[1]), abs(y - self._strange[2])) > TREMBLE
 
     def _goes_on(self, x: int, y: int) -> bool:
         """At the PC itself any movement is a hand. Over a remote connection, the pointer is sometimes put somewhere in one
@@ -178,7 +239,10 @@ class Takeover:
                 self._later(self.on_stop)
                 return
             self._last_esc = now
-        if self.active and not win32.is_own(win32.foreground()):
+        if win32.is_own(win32.user32.GetForegroundWindow()):  # the bar, a question or Settings: the keyboard stays there until they have finished
+            if vk not in MODIFIERS:
+                self.writing(vk not in (VK_ESC, ENTER))
+        elif self.active:
             self.active = False
             self.reason = "key pressed"
             self._later(self.on_takeover)
@@ -187,7 +251,26 @@ class Takeover:
     def _later(fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
+    def _buttons(self) -> None:
+        """Windows sends a copy of what the mouse does, on a thread of its own: unlike a hook, that can't hold up the pointer or a click.
+        Without it, or where it stays silent, everything goes by the movements and by what Windows calls input."""
+        try:
+            target = _raw.CreateWindowExW(0, "Static", None, 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)  # it only gets messages, and is never seen
+            if not target or not _raw.RegisterRawInputDevices(ctypes.byref(RAWINPUTDEVICE(1, 2, 0x100, target)), 1, ctypes.sizeof(RAWINPUTDEVICE)):
+                return
+        except (OSError, AttributeError):
+            return
+        msg, report = w.MSG(), ctypes.create_string_buffer(128)
+        while _raw.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x00FF:
+                size = w.UINT(len(report))
+                got = _raw.GetRawInputData(msg.lParam, 0x10000003, report, ctypes.byref(size), HEADER)
+                if 0 < got <= len(report) and pressed_or_turned(report.raw[:got]):
+                    self._used = time.monotonic()
+            _raw.DispatchMessageW(ctypes.byref(msg))  # Windows clears it away there
+
     def _messages(self) -> None:
+        threading.Thread(target=self._buttons, daemon=True, name="buttons").start()
         self._proc = HOOKPROC(self._on_key)  # keep a reference or Windows calls freed memory
         self.hook_ok = bool(u.SetWindowsHookExW(13, self._proc, None, 0))
         # Ctrl+Space is used inside Excel and code editors, so it is only taken when chosen.
@@ -199,6 +282,7 @@ class Takeover:
         msg = w.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == 0x0312:
+                self.writing(False)
                 self.on_hotkey()
 
 
@@ -211,5 +295,5 @@ class _Injecting:
 
     def __exit__(self, *exc):
         time.sleep(0.005)
-        self.o._baseline = win32.cursor()
+        self.o._baseline, self.o._jump = win32.cursor(), None  # a jump from before has nothing to do with the next one
         self.o._lock.release()

@@ -894,8 +894,9 @@ class Marks:
                 drawing = ("line", QRect(QPoint(*ends[0]), QPoint(*ends[1])).normalized(), ends, False, "", "thin")
                 self.notes[-1] = card, drawing
                 self._add(drawing)
-            if len(self.notes) > MAX_NOTES:
-                self._close(self.notes[0][0])
+            loose = [c for c, _ in self.notes if not c.anchored]  # what stands beside something was asked for there, and none of it may go missing
+            if len(loose) > MAX_NOTES:
+                self._close(loose[0])
         if name and (card or drawing):
             self.named[name] = card, drawing
         self._anchor(about, target, card, drawing)
@@ -978,8 +979,8 @@ class Marks:
 
     def _reply(self, text: str) -> None:
         if text.strip():
+            self.answer(text.strip())  # while the question is still there, so that its choices are known as such
             self.close_question()
-            self.answer(text.strip())
 
     def prepare(self) -> None:
         """Draw one of each kind of thing unseen, so that the first real one is as quick as the next: fonts and styles load once."""
@@ -1009,7 +1010,9 @@ class Marks:
         card.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus)  # the button to press keeps the keyboard
         card.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.countdown = Countdown(lambda left: card.say(f"{doing} in {left}…" if left > 0 else f"{doing} on hold" if left else f"{doing}…"))
-        what = QLabel(re.sub(r"^(?:Click|Press|Run) ", "", reason)[:220], objectName="small")
+        words = re.sub(r"^(?:Click|Press|Run) ", "", reason)
+        # A long path or address has nowhere to break, and its end would be cut off at the edge of the card
+        what = QLabel(re.sub(r"(\S{30})(?=\S)", "\\1\u200b", words[:700] + "…" * (len(words) > 700)), objectName="small")
         what.setTextFormat(Qt.TextFormat.PlainText)
         what.setWordWrap(True)
         card.body.setContentsMargins(14, 9, 9, 10)
@@ -1041,6 +1044,12 @@ class Marks:
             careful.setWordWrap(True)
             card.body.addWidget(careful)
         card.setMaximumWidth(380)
+        card.ensurePolished()
+        what.ensurePolished()  # the real font, or the height is a guess
+        room = 380 - 28 - EDGE[0] - EDGE[2]
+        if (tall := what.heightForWidth(room)) > 3 * what.fontMetrics().lineSpacing():  # a long command is shown to its end
+            card.setFixedWidth(380)
+            what.setMinimumHeight(tall)
         card.hovered = self.hovering
         self.countdown.run(seconds)
         self.reviewed = card

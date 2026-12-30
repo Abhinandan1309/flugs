@@ -1,4 +1,6 @@
 """Two screens: a small main one, and a bigger one to its left that starts higher up, so it has negative coordinates."""
+import threading
+
 import numpy as np
 import pytest
 
@@ -108,6 +110,87 @@ def test_the_picture_follows_the_front_window_and_survives_an_unplugged_screen(m
         assert w.of(MAIN.box, 3) and w.latest()[0].size == (1366, 768) and len(opened) == before + 2 and not w.error
     finally:
         w.stop()
+
+
+def test_a_capture_that_fails_for_a_while_is_waited_for_and_ends_nothing(monkeypatch):
+    bad = {"grab": False, "open": False}
+
+    class Grabber:
+        def __enter__(self):
+            if bad["open"]:
+                raise OSError("the display is changing")
+            return self
+
+        def __exit__(self, *a): ...
+
+        def grab(self, box):
+            if bad["grab"]:
+                raise OSError("no picture")
+            return Shot(box)
+    monkeypatch.setattr("mss.MSS", Grabber)
+    monkeypatch.setattr(screen.win32, "monitor_of", lambda h: MAIN)
+    w = screen.ScreenWatcher()
+    w.follow = lambda: 7
+    w.start()
+    try:
+        w.latest()
+        thread = w._thread
+        bad.update(grab=True, open=True)
+        assert not w._stop.wait(0.3) and w.error
+        threading.Timer(0.3, lambda: bad.update(grab=False, open=False)).start()
+        assert w.latest()[0].size == (1366, 768) and not w.error and thread.is_alive()
+        bad["grab"] = True
+        w._stop.wait(0.3)
+        with pytest.raises(RuntimeError):
+            w.latest(0.1)
+    finally:
+        w.stop()
+
+
+def test_a_change_beside_the_front_window_leaves_the_reply_standing(monkeypatch):
+    a = Agent(Settings(), lambda *x: None)
+    w, m, page = a.watcher, screen.Motion(), np.full((540, 960), 240, np.uint8)
+    chat, up = Window(9, "Chat", "x", 2, "chat.exe"), {"windows": [APP, Window(9, "Chat", "x", 2, "chat.exe")], "front": 7, "title": APP.title}
+    monkeypatch.setattr(win32, "foreground", lambda: up["front"])
+    monkeypatch.setattr(win32, "is_own", lambda h: False)
+    monkeypatch.setattr(win32, "describe", lambda h: Window(7, up["title"], "Notepad", 1, "notepad.exe"))
+    monkeypatch.setattr(win32, "list_windows", lambda titled_only=True: up["windows"])
+    monkeypatch.setattr(win32, "notifications", lambda: [])
+    for name in ("frame", "window_rect"):
+        monkeypatch.setattr(win32, name, lambda h: {7: (0, 0, 960, 1080), 11: (1000, 300, 1300, 700)}.get(h, (960, 0, 1920, 1080)))
+
+    def capture(box=None):
+        if box:
+            l, t, r, b = (v // 2 for v in box)
+            page[t:b, l:r] = 250 - page[t:b, l:r]
+        w._keep(type("Shot", (), {"size": (1920, 1080)})(), (0, 0, 1920, 1080), m.changed(page.copy()), 1.0, m.stirs, m.where)
+
+    def seen(elements=()):
+        return Observation(APP, [APP, chat], list(elements), (0, 0), (1920, 1080), version=w.version)
+    capture(), capture()
+    obs, before = seen(), w.version
+    capture((1300, 600, 1700, 700))
+    assert w.version > before and a._still_true(obs) and a._still_true(obs)
+    capture((300, 600, 700, 700))
+    assert not a._still_true(obs)  # in the front window itself
+    obs = seen()
+    capture((1300, 600, 1700, 700))
+    for what in ({"title": "Other - Notepad"}, {"windows": [APP]}, {"windows": [APP, chat, Window(12, "Reminder", "x", 5, "x.exe")]}, {"front": 9}):
+        old = dict(up)
+        up.update(what)
+        a._elsewhere = ()
+        assert not a._still_true(obs), what
+        up.update(old)
+    assert a._still_true(obs)
+    menu = Window(11, "", "#32768", 1, "notepad.exe")
+    monkeypatch.setattr(win32, "list_windows", lambda titled_only=True: up["windows"] if titled_only else [menu, *up["windows"]])
+    obs = seen()
+    capture((1020, 320, 1280, 600))
+    assert not a._still_true(obs)  # in its menu, which hangs over the other window
+    obs = seen()
+    for _ in range(120):
+        capture((1500, 800, 1700, 900)), capture(), capture()
+    assert w.version - obs.version > 100 and not a._still_true(obs)  # too long ago to tell
 
 
 def test_real_screens_are_listed_main_first():

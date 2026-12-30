@@ -174,8 +174,12 @@ def test_stop_button_stops_the_task_then_the_microphone(ui, monkeypatch):
     ui._halt()
     assert ui.log_ == [("stop",)] and not stopped
     ui.agent.state = IDLE
+    monkeypatch.setattr(type(ui.voice), "on", property(lambda self: True))
+    ui._halt()  # a second click, or one that came just as the work ended
+    assert not stopped
+    ui._ended -= 2
     ui._halt()
-    assert stopped
+    assert stopped and "microphone is off" in ui.message.text()
 
 
 def test_letting_go_resumes_but_writing_to_it_does_not(ui, monkeypatch):
@@ -272,3 +276,129 @@ def test_it_waits_while_the_mouse_is_on_it(ui, monkeypatch):
     spot[0] = QPoint(-500, -500)
     ui._on_event("doing", "Clicking")
     assert not ui.marks.notes
+
+
+LONG = "The report has 14 open points. Six belong to the first group, five to the second, and three to nobody yet. The oldest one is from the second of November."
+
+
+@pytest.mark.parametrize("kind", ["done", "error"])
+def test_a_note_about_the_sound_leaves_the_answer_there(ui, kind):
+    ui._on_event(kind, LONG)
+    wrong = ui._wrong
+    ui._on_event("beside", "The sound of this PC is muted.")
+    assert LONG in ui.message.text() and "muted" in ui.message.text() and ui._wrong == wrong
+    ui.message.hide()
+    ui._on_event("beside", "The sound of this PC is muted.")
+    assert ui.message.text() == "The sound of this PC is muted."
+
+
+def test_an_offered_choice_counts_however_short_it_is(ui):
+    ui._on_voice("heard", "A.")
+    assert ui.log_ == []  # the end of what was said before
+    ui._on_event("question", {"text": "Which one?", "options": ["A", "B"], "rect": None, "shape": ""})
+    ui._on_voice("heard", "A.")
+    assert ui.log_ == [("submit", "A.")]
+
+
+def test_they_are_told_that_another_voice_is_left_out_but_not_all_day(ui):
+    ui._on_voice("stranger", "another")
+    assert "louder" in ui.message.text()
+    ui.message.setText("")
+    ui._on_voice("stranger", "another")
+    assert not ui.message.text()
+
+
+def test_only_words_count_as_theirs(ui, monkeypatch):
+    monkeypatch.setattr(type(ui.voice), "on", property(lambda self: True))
+    for kind in ("hearing", "thinking", "left out", "listening"):
+        ui._on_voice(kind, "")
+    assert not ui.agent.spoke
+    ui._on_voice("words", "not that")
+    assert ui.agent.spoke
+
+
+def pressed(button):
+    """Through Qt's own windows, as a real click comes, so that a window in the way counts."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    top = button.window()
+    QTest.mouseClick(top.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, button.mapTo(top, button.rect().center()))
+
+
+def test_stop_and_cancel_work_while_activity_and_settings_are_open(ui):
+    from PySide6.QtWidgets import QPushButton
+    ui.marks.decide = ui.agent.answer
+    ui.show()
+    ui._activity()
+    ui._settings()
+    first = ui._windows[SettingsDialog]
+    ui._settings()
+    assert ui._windows[SettingsDialog] is first and len(ui._windows) == 2  # not a second one
+    ui.marks.review(kind="send", reason="Click “Send”", rect=(400, 300, 480, 330), seconds=3)
+    QApplication.processEvents()
+    pressed(next(b for b in ui.marks.reviewed.findChildren(QPushButton) if b.text() == "Cancel"))
+    ui.marks.close_review()
+    ui.agent.state = WORKING
+    ui._show_state(WORKING)
+    pressed(ui.stop_btn)
+    assert ui.log_ == [("answer", False), ("stop",)]
+    for dialog in list(ui._windows.values()):
+        dialog.close()
+    assert not ui._windows
+    ui.hide()
+
+
+@pytest.mark.parametrize("answer", ["Cancel", "One minute", "Not now", "Use Kimi", "Remember May"])
+def test_a_button_is_an_answer_whatever_else_its_words_could_mean(ui, answer):
+    from PySide6.QtWidgets import QPushButton
+    ui.agent.state = WORKING  # on another request, while this one waits
+    ui.settings.servers = [{"server_url": "http://127.0.0.1:1/v1", "model": "Kimi-K2"}]
+    ui._on_event("question", {"text": "What now?", "options": [answer, "Something else"], "rect": None})
+    next(b for b in ui.marks.question.findChildren(QPushButton) if b.text() == answer).click()
+    assert ui.log_ == [("submit", answer)] and ui.marks.question is None and not ui.settings.memory
+    ui._submit("Cancel")  # without a question it stops the work, as ever
+    assert ui.log_[-1] == ("stop",)
+
+
+def test_a_click_puts_a_message_away_and_the_small_ball_closes_the_box(ui):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    ui.show()
+    ui._on_event("error", "Can't reach the model server.")
+    QApplication.processEvents()
+    pressed(ui.message)
+    assert ui.message.isHidden() and not ui.box.isHidden()
+    ui._open_box(False)
+    ui._open_box(True)
+    if ui._opening:
+        ui._opening.setCurrentTime(1000)
+    QApplication.processEvents()
+    pressed(ui.dot)
+    assert ui.box.isHidden()
+    QApplication.processEvents()
+    QTest.mouseClick(ui, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, ui.orb.geometry().center())
+    assert ui.box.isHidden() and ui._drag is None  # that is for the menu
+    pressed(ui.orb)
+    assert not ui.box.isHidden()
+    ui.hide()
+
+
+def test_without_a_microphone_the_bar_says_so_until_one_is_there(ui, monkeypatch):
+    monkeypatch.setattr(voice.Voice, "on", property(lambda self: True))
+    ui._on_voice("loading", "")
+    ui._on_voice("away", "No microphone was found.")
+    ui._put_message_away()
+    assert ui.status.text() == "No microphone" and ui.orb.mood == "idle"
+    ui._remind()
+    assert ui.message.isHidden()  # it isn't “still listening”
+    ui._on_voice("listening", "")
+    assert ui.status.text() == "Listening" and ui.orb.mood == "listening"
+
+
+def test_every_label_that_was_asked_for_stays(ui):
+    for i in range(16):
+        ui._mark({"text": f"Button {i + 1}", "rect": (40 * i, 100, 40 * i + 30, 130), "shape": ""})
+    assert [c.text for c, _ in ui.marks.notes] == [f"Button {i + 1}" for i in range(16)]
+    for i in range(16):
+        ui._mark({"text": f"Note {i + 1}", "rect": None, "shape": ""})
+    assert len(ui.marks.notes) == 16 + marks.MAX_NOTES and ui.marks.notes[16][0].text == "Note 5"

@@ -40,7 +40,7 @@ def _write(data: dict) -> None:
 def save(request: str, plan, history: list[str], dropped: tuple[int, list[str]], waiting: list[str] = (), stopped: bool = False,
          failed: list[str] = ()) -> None:
     """`waiting` is what the user has said since the model last looked. `stopped` means that they ended it themselves."""
-    _write({"at": time.time(), "request": request, "steps": plan.steps, "facts": plan.facts, "asked": plan.requests.items, "history": history[-LINES:],
+    _write({"at": time.time(), "request": request, "steps": plan.steps, "facts": plan.facts, "asked": plan.requests.items, "later": plan.requests.aside(), "history": history[-LINES:],
             "dropped": dropped, "waiting": list(waiting), "stopped": stopped, "failed": list(failed)})
 
 
@@ -59,9 +59,11 @@ def load(plan) -> tuple[str, list[str], tuple[int, list[str]], bool, list[str]] 
         dropped = int(data["dropped"][0]), [str(x) for x in data["dropped"][1]]
         request, news = str(data["request"]), not data["stopped"]
         failed = [str(x) for x in data.get("failed", [])]  # older files don't have it
+        later = [n for n in data.get("later", []) if type(n) is int and 0 < n <= len(asked)]
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
     plan.steps, plan.facts, plan.requests.items = steps, facts, asked
+    plan.requests.put_aside(later)
     for text in waiting:
         history.append(f"USER: {text}")
         plan.requests.hear(text)

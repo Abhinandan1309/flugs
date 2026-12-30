@@ -31,6 +31,13 @@ def pointer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def own_clipboard(monkeypatch):
+    """Nor do they read what somebody has copied."""
+    from flugs import win32
+    monkeypatch.setattr(win32, "clipboard_text", lambda: "")
+
+
+@pytest.fixture(autouse=True)
 def stays_on(monkeypatch):
     """Nor do they ever shut down, restart or lock this PC."""
     from flugs import win32

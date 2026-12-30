@@ -32,8 +32,8 @@ class Settings:
     pixel_points: bool = False  # it aims better in pixels of the picture than in thousandths; measured by check.py
     listen: bool = False  # opening it with the shortcut also switches the microphone on
     shortcut: str = ""  # empty means the first free one
-    pointer_speed: str = "medium"  # so a person can follow what is being done
-    made_for: int = 3  # goes up when saved choices have to be made afresh
+    pointer_speed: str = "fast"  # the others are for following it more easily: a quarter of a second more for each action, or most of a second
+    made_for: int = 4  # goes up when saved choices have to be made afresh
     strict_form: str = ""  # how the server is told to keep to the form of actions: vllm, sglang or no. Empty until check.py has tried
     short_actions: bool = False  # "click 12" instead of JSON; check.py turns it on if the model gets it right
     read_ahead: bool = True  # let the server see the screen while the person is still talking
@@ -77,10 +77,12 @@ class Settings:
             del good["card_background"]  # the usual white of earlier versions
         if good.get("max_steps") == 60:
             del good["max_steps"]  # the limit in early versions, which stopped long tasks half way
-        if raw.get("made_for") != usual.made_for:  # earlier versions chose these for speed alone
+        if good.get("pointer_speed") == "medium" and raw.get("made_for") != usual.made_for:
+            del good["pointer_speed"]  # an update had set it, and made every action slower without asking
+        if raw.get("made_for") == 3:
+            good["made_for"] = usual.made_for
+        elif raw.get("made_for") != usual.made_for:  # earlier versions chose these for speed alone
             good["short_actions"], good["made_for"] = False, usual.made_for
-            if good.get("pointer_speed") == "fast" and raw.get("made_for") != 2:
-                del good["pointer_speed"]
             good["click_shift"], good["window_only"] = [0.0, 0.0], False  # measured on a screen of another size, which did harm
             for p in good.get("servers", []):
                 if isinstance(p, dict):

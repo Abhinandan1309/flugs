@@ -50,8 +50,30 @@ def test_explorer_names_a_file_without_its_ending(tmp_path, monkeypatch):
     for name in ("receipt.exe", "receipt.pdf", "notes.txt"):
         (tmp_path / name).write_text("x")
     monkeypatch.setattr(explorer, "folders", lambda hwnd: [tmp_path])
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: [])
     assert {f.name for f in explorer.files(0, "receipt")} == {"receipt.exe", "receipt.pdf"}
-    assert [f.name for f in explorer.files(0, "notes.txt")] == ["notes.txt"] and explorer.files(0, "nothing") == []
+    assert [f.name for f in explorer.files(0, "notes.txt")] == ["notes.txt"] and explorer.files(0, "nothing") is None
+
+
+def test_a_program_in_explorer_is_asked_about_even_if_its_folder_cannot_be_told(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from flugs.executor import Executor
+    (tmp_path / "Reports").mkdir()
+    win, row = window("explorer.exe", "Downloads"), lambda name: [element("listitem", name)]
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: [])
+    monkeypatch.setattr(explorer, "folders", lambda hwnd: [])  # Explorer didn't answer
+    assert Executor._starts(None, win, row("setup")).kind == "run"
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: [tmp_path / "tools.zip" / f"{name}.exe"])  # inside a zip, or in search results
+    assert Executor._starts(None, win, row("setup")).kind == "run"
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: [tmp_path / f"{name}.txt"])
+    assert Executor._starts(None, win, row("notes")) is None
+    monkeypatch.setattr(explorer, "folders", lambda hwnd: [tmp_path, Path("::{F874310E}")])  # a second tab that is no folder
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: [tmp_path / f"{name}.exe"])
+    assert Executor._starts(None, win, row("Reports")).kind == "run"
+    monkeypatch.setattr(explorer, "listed", lambda hwnd, name: 1 / 0)
+    monkeypatch.setattr(explorer, "folders", lambda hwnd: [tmp_path])
+    assert Executor._starts(None, win, row("Reports")) is None  # a folder is known, and only opened
 
 
 @pytest.mark.parametrize("keys", ["ctrl+v", "shift+insert", "a", "7", "space", "shift+a"])
@@ -143,3 +165,16 @@ def test_a_question_that_windows_leaves_unanswered_holds_nothing_up(monkeypatch)
     free.set()
     win32._far["asking"].join(2)
     assert win32.at_a_distance()  # the answer counts as soon as it is there
+
+
+@pytest.mark.parametrize("name, whole_names, kind", [("budget 2025.xlsx", True, ""), ("budget 2025.xlsx", False, "run"), ("setup.exe", True, "run"), ("budget 2025", True, "run"), ("notes v1.2", True, "run")])
+def test_when_explorer_is_silent_a_plain_ending_is_enough_and_the_rest_waits(monkeypatch, name, whole_names, kind):
+    from flugs.executor import Executor
+    from flugs.fits import Fit
+    monkeypatch.setattr(explorer, "files", lambda hwnd, name: None)
+    monkeypatch.setattr(explorer, "shows_endings", lambda: whole_names)
+    ask = Executor._starts(None, window("explorer.exe", "Documents"), [element("listitem", name)])
+    assert ask.kind == kind and ask.also == "run"
+    fit = Fit()
+    fit.said = ["compare the budgets"]
+    assert fit.doubt("run", ask.reason, "Documents", []) == ""  # it waits, but isn't refused

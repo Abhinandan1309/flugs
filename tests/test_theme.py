@@ -4,6 +4,7 @@ import time
 import pytest
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QLabel
 
 from flugs import theme
 from flugs.agent import CONFIRM, IDLE, WORKING
@@ -213,6 +214,15 @@ def test_the_countdown_stays_beside_its_button(ui):  # noqa: F811
     assert ui.marks.reviewed is card and card.pos() == at
 
 
+def test_the_card_shows_a_long_command_to_its_end(ui):  # noqa: F811
+    path = "C:\\" + "\\".join(["quarterly_results"] * 16) + "\\last.txt"  # nowhere to break a line
+    ui.marks.review(kind="run", reason=f"Run “del {path}” in “PowerShell”", rect=(400, 300, 480, 330), seconds=3)
+    card = ui.marks.reviewed
+    words = next(w for w in card.findChildren(QLabel) if "last" in w.text())
+    assert words.text().replace("\u200b", "") == f"“del {path}” in “PowerShell”"
+    assert words.minimumSizeHint().width() <= 380 and words.heightForWidth(words.width()) <= words.height()
+
+
 def test_a_message_makes_room_for_itself(ui):  # noqa: F811
     ui.settings.server_url = ""
     dialog = SettingsDialog(ui.settings, shortcut="Ctrl+Alt+Space")
@@ -247,6 +257,6 @@ def test_a_message_goes_once_its_page_has_gone(ui, monkeypatch):  # noqa: F811
     title[0] = "Inbox"
     ui._keep_tidy()
     assert not ui.message.isHidden()  # the page changed at once, so nobody can have read it yet
-    ui._told -= 30
+    ui._shown_at -= 30
     ui._keep_tidy()
     assert ui.message.isHidden()

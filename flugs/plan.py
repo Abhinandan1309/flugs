@@ -142,6 +142,7 @@ REFERS = re.compile(r"\b(?:it|that|this|them|those|these|one|ones|both|either|ne
 
 # “and put the review in my calendar” is a wish of its own, but “and make it bold” goes with the one before
 AND_ALSO = re.compile(r"^\W*and\b", re.I)
+BOTH = re.compile(r"^\W*(?:and|also|then|after (?:that|this))\b", re.I)  # what the guide tells people to say when both are wanted
 
 CORRECTION_WORD = re.compile(r"^\W*(?:(?:no|nope|sorry|wait|actually|oops|and|but)\b\W*)+", re.I)
 
@@ -178,6 +179,7 @@ class Requests:
         self.items: list[list] = []  # what they said, and whether that is finished
         self.doubted = False
         self.waits: tuple[int, str] | None = None  # the request that waits for the user's answer, and to what
+        self.later: list[tuple[list, int]] = []  # requests put aside for a newer one until they say “continue”, and in which go
 
     def __len__(self) -> int:
         return len(self.items)
@@ -199,9 +201,10 @@ class Requests:
         elif fits is not None:
             self.items[fits][0] = f"{self.items[fits][0]} … {text}"[-1500:]
             self.items[fits][1] = False  # it has to be put right, even if it was finished
+            self.later = [x for x in self.later if x[0] is not self.items[fits]]  # and they want it now
         elif self.items and answer and not self.beside(text, question):
             # it belongs to what the question was about, which can't be something that was finished before
-            n = next((i for i in range(len(self.items) - 1, -1, -1) if not self.items[i][1]), len(self.items) - 1)
+            n = (self.now() or [len(self.items)])[-1] - 1
             self.items[n][0] = f"{self.items[n][0]} … {text}"[-1500:]
             self.items[n][1] = False
         elif self.items and is_piece(text):
@@ -220,7 +223,7 @@ class Requests:
         """The number of the open request that a question is about: the one it names, or else the one it shares most words with.
         If none, the first, as that is the one under way."""
         from .fits import DULL, has, tokens
-        left = self.open()
+        left = self.now()
         if (named := self.meant(which)) and named[0] in left:
             return named[0]
         asked = tokens(text) - DULL
@@ -257,6 +260,27 @@ class Requests:
     def open(self) -> list[int]:
         return [i for i, (_, done) in enumerate(self.items, 1) if not done]
 
+    def aside(self) -> list[int]:
+        """The open ones that wait until the user says “continue”."""
+        ids = {id(item) for item, _ in self.later}
+        return [n for n in self.open() if id(self.items[n - 1]) in ids]
+
+    def now(self) -> list[int]:
+        """The open ones that are to be done now."""
+        wait = set(self.aside())
+        return [n for n in self.open() if n not in wait]
+
+    def put_aside(self, numbers: list[int]) -> None:
+        go = max((g for _, g in self.later), default=0) + 1
+        self.later = [*self.later, *((self.items[n - 1], go) for n in numbers if n not in self.aside())]
+
+    def resume(self) -> None:
+        """“Continue”: if nothing else is open, what was put aside last counts again."""
+        if not self.now() and (wait := set(self.aside())):
+            ids = {id(self.items[n - 1]) for n in wait}
+            last = max(g for item, g in self.later if id(item) in ids)
+            self.later = [x for x in self.later if x[1] != last]
+
     @property
     def count(self) -> tuple[int, int]:
         return len(self.items) - len(self.open()), len(self.items)
@@ -278,7 +302,7 @@ class Requests:
     def next(self, besides: int = 0) -> str:
         """What there is to go on with, or nothing."""
         waiting = self.waits[0] if self.waits else 0
-        left = sorted((n for n in self.open() if n != besides), key=lambda n: n == waiting) if len(self.items) > 1 else []
+        left = sorted((n for n in self.now() if n != besides), key=lambda n: n == waiting) if len(self.items) > 1 else []
         if not left:
             return ""
         return f"{left[0]} (“{self.items[left[0] - 1][0][:100]}”)" + (
@@ -290,7 +314,7 @@ class Requests:
         text = " ".join(text.split())
         self.doubted = False
         if way == "part" and self.items:
-            n = (self.meant(of) or [next(iter(reversed(self.open())), len(self.items))])[0]
+            n = (self.meant(of) or [(self.now() or [len(self.items)])[-1]])[0]
             self.items[n - 1] = [f"{self.items[n - 1][0]} … {text}"[-1500:], False]
             return n
         self.items = [*self.items, [text[:1500], False]][-MOST:]
@@ -298,10 +322,13 @@ class Requests:
 
     def doubt(self) -> str:
         """Why everything can't be done yet. Said once, until something changes."""
-        left = self.open()
-        if len(self.items) < 2 or len(left) < 2 or self.doubted:
+        left, aside = self.now(), self.aside()
+        if len(self.items) < 2 or not left or len(left) < 2 and not aside or self.doubted:
             return ""
         self.doubted = True
+        if len(left) == 1:
+            return (f'the user asked for “{self.items[left[0] - 1][0][:100]}” in the place of what is still open before it. If that is finished, say done with '
+                    f'"for":{left[0]}, and leave the older ones')
         return ("the user asked for several things, and you haven't said that these are finished: "
                 + "; ".join(f"{n}. “{self.items[n - 1][0][:100]}”" for n in left[:8])
                 + '. Finish each one that is still open. If all of them are done, say done with "for":"all"')
@@ -309,9 +336,10 @@ class Requests:
     def tell(self) -> list[str]:
         if len(self.items) < 2:
             return []
-        waiting = self.waits[0] if self.waits else 0
+        waiting, aside = self.waits[0] if self.waits else 0, self.aside()
         return ["The user asked for several separate things: "
-                + "  ".join(f"[{'x' if done else ' '}] {i}. {t[:300]}" + " (waits for the user's answer)" * (i == waiting) for i, (t, done) in enumerate(self.items, 1)),
+                + "  ".join(f"[{'x' if done else ' '}] {i}. {t[:300]}" + " (waits for the user's answer)" * (i == waiting)
+                            + " (put aside: leave it until the user says continue)" * (i in aside) for i, (t, done) in enumerate(self.items, 1)),
                 'Keep them apart: each has its own people, files and values. As soon as one is finished, say so with its number, '
                 'such as {"do":"done","for":1,"text":"..."}, and go straight on with the next that they still want in the same reply. Use "for":"all" once everything is finished.']
 

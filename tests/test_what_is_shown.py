@@ -92,7 +92,7 @@ def test_a_message_about_a_page_can_be_read_although_the_page_changes(ui, monkey
     ui._about = (1, "the page it was")
     ui._keep_tidy()
     assert not ui.message.isHidden()
-    ui._told -= 10
+    ui._shown_at -= 10
     ui._keep_tidy()
     assert ui.message.isHidden()
 

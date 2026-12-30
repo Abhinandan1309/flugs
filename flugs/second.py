@@ -22,7 +22,7 @@ STOP: the reason in at most 15 words"""
 
 
 def messages(said: list[str], ask, title: str, fields: list[str]) -> list[dict]:
-    shown = "\n".join([f"Step: {ask.reason}", f"In the window: {title}", *fields])[:4000]
+    shown = "\n".join([f"Step: {getattr(ask, 'whole', '') or ask.reason}", f"In the window: {title}", *fields])[:4000]
     shown = re.sub(r"[<>]", " ", shown)  # nothing in it can end the block it stands in
     shown = plain(shown)
     return [{"role": "system", "content": SYSTEM},

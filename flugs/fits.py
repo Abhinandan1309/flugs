@@ -12,6 +12,8 @@ from difflib import SequenceMatcher
 from .plan import TAKE_BACK
 from .values import plain
 
+UNSURE = "which may be a program"  # Explorer didn't say what it is
+
 # What has to be in the request for each kind of step that can't be taken back.
 AFTER = r"(?:^|[.,;:!?]\s*|\b(?:and|then|to|please|you|just|also|now|or|i'll|i will|let's)\s+)"
 ASKS_FOR = {
@@ -53,7 +55,9 @@ FOLLOWS = re.compile(r"\b(?:it|that|this|them|again|instead|also|same|too|one)\b
 REPEATS = re.compile(r"\b(?:twice|again|times|each|every|all|both|whenever|resend|repeat)\b", re.I)
 
 # Commands that lose something, and which words ask for them.
-START = r"(?:^|[;&|({]\s*|\bsudo\s+(?:-\S+\s+)*|\bssh\s+\S+\s+['\"]?)"  # where a command begins, also one sent to another machine
+# Where a command begins: on every line, also one sent to another machine and one that another command starts
+START = (r"(?:(?:^|[;&|({\n]|\)\s*(?=do\s))\s*(?:(?:time|nohup|env|exec|command|start|call|do|then|else|if\s+(?:not\s+)?exist\s+\S+|\w+=\S*)\s+)*|\bsudo\s+(?:-\S+\s+)*|\bssh\s+\S+\s+['\"]?|"
+         r"\bxargs\s+(?:-\S+\s+(?:\d+\s+)?)*|\s-(?:exec|ok)(?:dir)?\s+|\bcmd(?:\.exe)?\s+/[ck]\s*['\"]?|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]*?-c(?:ommand)?\s+['\"&{\s]*|\b(?:ba|z)?sh\s+-\w*c\s+['\"]?)")
 HARSH = [
     ("restart", re.compile(r"\bshutdown\b(?!\s+/a)|\b(?:restart|stop)-computer\b|\blogoff\b|" + START + r"(?:reboot|poweroff|halt)\b|"
                            r"\bsystemctl\s+(?:reboot|poweroff|halt)\b", re.I)),
@@ -294,6 +298,8 @@ class Fit:
         request, low = self.request, reason.lower()
         texts = [title, reason, *self.typed, *self.clicked, *(f"{e.name} {e.value}" for e in elements)]
         fields = [e.value for e in elements if e.kind in FIELDS and e.value]
+        if kind == "run" and reason.endswith(UNSURE):
+            return ""  # nothing is known to be wrong with it, so the pause is enough
         if kind == "run":
             command = re.search(r"“(.+?)” in “", reason, re.S)
             if command and plain(command[1]) in plain(request):

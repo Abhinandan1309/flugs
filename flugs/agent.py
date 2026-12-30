@@ -22,14 +22,14 @@ from .learned import Learned, place, tips
 from .opened import EARLIER, NOW, wants_closing, wants_old_text
 from .brain import ICONS_BELOW, ActionParser, Brain, BrainError, ReplyLost, TooLong, Unreachable, right_form, system_prompt
 from .config import Settings, get_key
-from .executor import ActionFailed, Executor, Interrupted, NeedsAdmin, Observation, as_ink, colour, label, shaped
+from .executor import ActionFailed, Executor, Interrupted, NeedsAdmin, Observation, as_ink, colour, label, may_open, shaped
 from . import kits, research
-from .plan import GO_ON, HOW_BACK, MOST, TAKE_BACK, Plan, is_piece
+from .plan import BOTH, GO_ON, HOW_BACK, MOST, TAKE_BACK, Plan, is_piece
 from .progress import Progress, describe, same_thing
 from . import insight, missed
 from .screen import LASTS, SPECK, ScreenWatcher, thumbnail, to_data_url
-from .takeover import GRACE, Takeover
-from .uia import BARE, CALM, PRESSABLE, Element, Inspector, is_icon
+from .takeover import GRACE, TYPING_HOLD, Takeover
+from .uia import BARE, CALM, PRESSABLE, SHELL, Element, Inspector, is_icon
 
 IDLE, WORKING, PAUSED, CONFIRM, REVIEW = "idle", "working", "paused", "confirm", "review"
 OPENED = {"": "", NOW: " (you opened it for this task)", EARLIER: " (you opened it for an earlier task)"}
@@ -39,9 +39,9 @@ FRESH_VIEW = {"look", "hints", "open", "switch", "place", "find", "zoom"}
 KEEP_WARM = 60.0  # seconds to go on watching after the last sign of use
 WORK_FPS, WAIT_FPS = 25, 6
 QUESTION = re.compile(r"\W*(?:what|when|who|where|why|how|which|is|are|was|do|does|did|can|has|have)\b", re.I)
+TOGETHER = 15.0  # seconds between two requests that are still said in one breath, so that both are wanted
 AMENDS = 60.0  # seconds after stopping a job in which “the other one” or “make it Friday” still belongs to it
 REPEAT_WITHIN = 15.0  # seconds in which “again” means the last instant command
-CONTENT = {"document", "edit", "text", "listitem", "treeitem", "cell"}  # scrolling here does what is meant
 LULLS = (0.045, 0.08, 0.13)  # how long the screen must hold still before asking: longer after each answer thrown away
 MAX_DISCARDS = 3  # a screen that keeps ticking must not hold the task up for ever
 ENLARGED = 16  # unknown icons shown close up, those near a text box first
@@ -101,20 +101,21 @@ def gather(before: str, new: str) -> str:
 class Guess:
     """A reply that was asked for before it was certain that the person had finished. Read like any other reply."""
 
-    def __init__(self, brain: Brain, text: str, obs: Observation, messages: list[dict]) -> None:
+    def __init__(self, brain: Brain, text: str, obs: Observation, messages: list[dict], careful: bool = False) -> None:
         self.brain = copy.copy(brain)  # same connections, but how this reply ended stays its own business
-        self.text, self.obs, self.system = text, obs, messages[0]["content"]
+        self.text, self.obs, self.system, self.careful = text, obs, messages[0]["content"], careful
         self._box: queue.Queue = queue.Queue()
         self._left = False
         threading.Thread(target=self._read, args=(messages,), daemon=True, name="guess").start()
 
     def _read(self, messages: list[dict]) -> None:
-        stream = self.brain.stream(messages)
+        stream = self.brain.stream(messages, **({"careful": True} if self.careful else {}))
         try:
-            for text in stream:
+            for text in stream:  # empty while it thinks, so that this is noticed at once and the server isn't kept busy for nothing
                 if self._left:
                     return
-                self._box.put(text)
+                if text:
+                    self._box.put(text)
         except Exception as exc:
             self._box.put(exc)
         finally:
@@ -182,10 +183,12 @@ class Agent:
         self.looked_again = 0  # steps dropped because their place had changed
         self.guessed_right = self.guessed_wrong = 0  # controls named ahead that did and didn't appear
         self.takeover = Takeover(self.pause, self.stop, on_hotkey, settings.shortcut)
+        self.takeover.writing = self.writing
         self._pointed = False  # something is being shown to the person, and nothing was clicked for them since
         self._guiding = False  # they are doing the steps themselves
         self.executor = Executor(self.inspector, self.takeover, self.index, self._approve, self._check)
         self.executor.said_at = self._said_at
+        self._elsewhere: tuple = ()  # the view and the version of the screen that differ only in other windows
         self._watches: dict[str, aim.Watch] = {}  # by screen size, whether real clicks agree with the correction of the aim
         self._aim_dropped: dict[str, int] = {}
         self.executor.vet = self._vet
@@ -271,13 +274,19 @@ class Agent:
         self._sites: set[str] = set()  # the websites read for this request
         self._was_careful = self._asked_sites = False
         self._aside = ""  # a request that waits because its question got no answer, until they have been reminded of it
+        self._behind: list[tuple[Plan, int, str]] = []  # jobs that wait behind the one before, the newest last: “continue” brings them back one by one
+        self._waiting: tuple = ()  # how the waiting jobs stood before the newest words
+        self._last_words = 0.0  # when they last asked for something
         self._promised = self._reminded = False  # whether they were told that “continue” goes on with the job before, and told so again
+        self._heard_yet, self._ahead_needs = "", set()  # what they have said so far, and the instructions the server has read for it
+        self._burst: list[str] | None = None  # the texts typed in a long run of steps that all went to controls known by name
         self._careful = False  # let the model think before its next reply, because the quick way isn’t working
         self.thought = 0  # times that happened
         self._words, self._cut, self._unread, self._resorted = "", False, "", False  # about the last reply
         self.checked = 0  # times “done” was not believed at first
         self.discarded = 0  # answers thrown away because the screen had moved on
-        self.talking = False  # the person is speaking right now
+        self.talking = False  # somebody is speaking right now, perhaps the person
+        self.spoke = 0.0  # when words last turned out to be the person's
         self.fresh = 0.0  # when the newest job began, not counting an answer to a question
         self.typing_until = 0.0  # they are writing to us; leave the keyboard focus alone until then
         self.timings: list[dict] = []
@@ -338,7 +347,7 @@ class Agent:
                 self._read_window = hwnd
                 self._read_early(hwnd)
                 if self.settings.server_url:
-                    self._get_brain().warm_up([{"role": "system", "content": self._system()},
+                    self._get_brain().warm_up([{"role": "system", "content": self._system(set())},
                                                {"role": "user", "content": "So far:\n"}])
             except RuntimeError:
                 pass
@@ -367,9 +376,10 @@ class Agent:
         out += ["Flugs", "DeepSeek", "Kimi", *(n for program in self.index.names() for n in spoken(program))]
         return list(dict.fromkeys(out))[:400]
 
-    def read_ahead(self) -> None:
+    def read_ahead(self, words: str = "") -> None:
         """The person has started talking. Let the server look at the screen now, so that when they
-        finish it only has their words left to read. Cheap to call often."""
+        finish it only has their words left to read. Cheap to call often. The `words` so far tell which instructions it will need."""
+        self._heard_yet = words
         self.warm()
         if not (self.settings.read_ahead and self.settings.server_url and self.state == IDLE):
             return
@@ -382,8 +392,13 @@ class Agent:
             return
         try:
             while time.monotonic() < self._ahead_until and self.state == IDLE and not self._inbox:
+                needs = kits.wanted(self._heard_yet, self._ahead[0].window if self._ahead else None)
                 if self._ahead_fits():
-                    time.sleep(0.05)
+                    if needs <= self._ahead_needs:
+                        time.sleep(0.05)
+                        continue
+                    self._ahead_needs = needs  # they have said more since, and it takes other instructions
+                    self._get_brain().warm_up(self.messages(self._ahead[0], ahead=True))
                     continue
                 if win32.is_own(win32.foreground()):
                     if not self._last_window or time.monotonic() < self.typing_until:
@@ -392,7 +407,7 @@ class Agent:
                     time.sleep(0.15)
                 self.watcher.latest()
                 obs, length = self._observe(), len(self.history)
-                self._ahead = obs, length
+                self._ahead, self._ahead_needs = (obs, length), kits.wanted(self._heard_yet, obs.window)
                 self._get_brain().warm_up(self.messages(obs, ahead=True))
                 time.sleep(0.3)  # a screen that keeps changing mustn't flood the server
         except RuntimeError:
@@ -404,12 +419,13 @@ class Agent:
         """The person has probably finished. Ask for the first reply now, and use it only if they have."""
         self.forget_guess()
         ahead = self._ahead
-        if not (self.settings.read_ahead and self.state == IDLE and not self._inbox and not self._careful and not needs_thought(text) and ahead and self._ahead_fits()):
-            return
+        if not (self.settings.read_ahead and self.state == IDLE and not self._inbox and not self._careful and ahead and self._ahead_fits()) or self._asked or GO_ON.match(text):
+            return  # an answer or “continue” is put to the model together with the job it belongs to
         if self.settings.instant and (isinstance(instant.read(text, ahead[0].window, self._repeat[0]), dict)
                                       or self._moves(text, ahead[0].window, ahead[0].monitors) is not None):
             return  # such as scrolling, which never needs the model
-        self._guess = Guess(self._get_brain(), text, ahead[0], self.messages(ahead[0], said=text))
+        careful = needs_thought(text) and self.settings.think_when_stuck  # it may as well think while they draw breath
+        self._guess = Guess(self._get_brain(), text, ahead[0], self.messages(ahead[0], said=text), careful)
         self._guess.told = self.also.get(text)
 
     def _or(self, text: str) -> str:
@@ -443,10 +459,10 @@ class Agent:
             self._brain.s = self.settings
             return self._brain
 
-    def _system(self) -> str:
+    def _system(self, needs: set[str] | None = None) -> str:
         """The core of the instructions, and what this kind of work needs besides."""
         core, special = kits.split(self._all_rules())
-        return kits.add(core, special, self._kits)
+        return kits.add(core, special, self._kits if needs is None else needs)
 
     def _all_rules(self) -> str:
         return system_prompt(self.settings.send_images, self.settings.instructions, self.settings.memory,
@@ -548,7 +564,7 @@ class Agent:
             self._card = about if self.shows_cards else None
             self._set(REVIEW, about, grace=0.2)
             begun = time.monotonic()
-            ends = begun + seconds
+            ends, left, theirs, spoke = begun + seconds, seconds, False, self.spoke
             while self._answer is None and not self._stop and not self._inbox:
                 now = time.monotonic()
                 if verdict and verdict[0]:
@@ -556,7 +572,7 @@ class Agent:
                     self._set(WORKING, grace=0.1)
                     raise ActionFailed(f"CHECK: a second look at this step says: {_for_model(verdict[0])}. So this was NOT done yet: {ask.reason}. Compare it "
                                        "with the request, and put it right. Only if it really is what the user wants, do it again")
-                if self._held and not self.hovering and win32.idle_seconds() > RESUME_AFTER:
+                if self._held and not self.hovering and self.takeover.let_go() > RESUME_AFTER:
                     if self.watcher.version != seen:
                         self._set(WORKING)
                         self._note(f"The user changed something on the screen {note}. Look again before you go on")
@@ -564,9 +580,15 @@ class Agent:
                     self._held = False
                     self.takeover.arm(0)
                 hold = self._held or self.talking or now < self.typing_until
-                if hold != holding:
-                    holding, ends = hold, now + seconds
-                    self.emit("review", 0 if hold else seconds)
+                theirs |= self._held or now < self.typing_until or self.spoke != spoke
+                if hold and not holding:
+                    holding, left = True, max(0.0, ends - now)
+                    self.emit("review", 0)
+                elif not hold and (holding or theirs):
+                    # After their own words or movements they have all the time again. Talk that wasn't theirs only stopped the clock, or a call nearby would keep the step here for ever
+                    left = seconds if theirs else left
+                    holding, theirs, spoke, ends = False, False, self.spoke, now + left
+                    self.emit("review", left)
                 if self._card is not None:  # they can't cancel what they can't see yet, so on a busy PC the time starts later
                     ends = now + seconds
                     if now > begun + NO_CARD:
@@ -627,7 +649,7 @@ class Agent:
         elif words:
             raise ActionFailed(f"the user said “{words}”, so this was not done. Leave it for them, and carry on with the rest")
         obs = self._looking
-        why = self.fit.doubt(ask.kind, ask.reason, obs.window.title, obs.elements) if obs else ""
+        why = self.fit.doubt(ask.kind, ask.whole or ask.reason, obs.window.title, obs.elements) if obs else ""
         if obs and not why and ask.kind == "send":
             to = " ".join([obs.window.title, ask.reason, *(f"{e.name} {e.value}" for e in obs.elements if e.kind in ("edit", "combobox") and len(e.value) < 80)])
             why = self.plan.requests.mixed(to, self._draft[0])
@@ -664,7 +686,8 @@ class Agent:
             "I can't see anything to go on with here. Tell me what to do next."
         self._note(f"YOU (done): {text}")
         self.emit("done", text)
-        self.plan.requests.finish(self.plan.requests.open())
+        if not self._leaves(self.plan.requests.now()):
+            self.plan.requests.finish(self.plan.requests.open())
         return True
 
     def _idle_same(self, obs: Observation) -> bool:
@@ -729,6 +752,8 @@ class Agent:
                 win32.stay_awake(False)
                 self._at_it = False
                 self.forget_guess()  # it was done without the model, or stopped
+                if not self._asked:
+                    self._forget_places()
                 with self._cond:
                     if self._stop:
                         self._inbox.clear()
@@ -764,6 +789,7 @@ class Agent:
             messages, self._inbox = self._inbox, []
         start = len(self.history)
         self._question = next((x for x in reversed(self.history) if x.startswith("YOU (ask)")), "") if self._answering else ""
+        self._waiting = (self._left_job, self._left_request, self._left_well, list(self._behind), self._promised, self._reminded) if messages else self._waiting
         aside, before = "", (copy.deepcopy(self.plan), copy.deepcopy(self._left), self._request, start, self._job, self._builds)
         if self._question and messages and not messages[0].startswith("(") and not GO_ON.match(messages[0]) \
                 and self.plan.requests.beside(messages[0], self._question) and len(self.plan.requests.open()) > 1:
@@ -773,11 +799,7 @@ class Agent:
                 and self.plan.requests.beside(messages[0], self._question):
             # They didn't answer and ask for something else. The old job waits until they come back to it with “continue”
             aside = self._aside = next((t for t, done in self.plan.requests.items if not done), "")
-            older = [] if self._left_well else [x for x in self._left.requests.items if not x[1] and x not in self.plan.requests.items]
-            if older:  # another one waits already, and must not be forgotten for this one
-                self.plan.requests.items = [*older, *self.plan.requests.items][-MOST:]
-                self._request = f"{self._left_request} {self._request}"[-4000:]
-            self._left, self._left_job, self._left_request, self._left_well = self.plan, self._job, self._request, False
+            self._set_down(self.plan, self._job, self._request)
             self._former = [t for t, _ in self.plan.requests.items]
             self.plan, self._last_job, self._job = Plan(), self._job, start
             self._builds = self._answering = self._resumed = self._kept = False
@@ -785,6 +807,7 @@ class Agent:
         if messages:
             self._objections.clear()
             self._passed.clear()
+            self._idle = 0  # giving up on what was there before says nothing about this
         for text in messages:
             self._note(f"USER: {text}")
             if text in self.also:
@@ -811,16 +834,15 @@ class Agent:
                 amends = time.monotonic() - self._halted < AMENDS and bool(self._left_request) and len(text.split()) < 15 and \
                     not text.startswith("(") and is_piece(text)
                 if not self._builds and (amends or GO_ON.match(text)):  # the job that was stopped or failed goes on
-                    self.plan, self._left, self.plan.doubted = self._left, Plan(), False
-                    self._job, self._request, self._builds = self._left_job, self._left_request, True
-                    if self._left_well:  # it was finished, and mustn't be reported once more
+                    promised = self._promised
+                    self._builds = True
+                    if self._pick_up():  # it was finished, and mustn't be reported once more
                         self.plan.requests.finish(self.plan.requests.open())
-                    if self._promised and (left := self.plan.requests.open()):  # other things were asked for and done since, and “continue” doesn't say which it means
-                        about = "” and “".join(textwrap.shorten(self.plan.requests.items[n - 1][0], 200, placeholder="…") for n in left[:4])
+                    if promised and (left := self.plan.requests.now()):  # other things were asked for and done since, and “continue” doesn't say which it means
+                        about = "” and “".join(self.plan.requests.items[n - 1][0] for n in left[:4])
                         self._note(f"(They mean the job that was left before: “{about}”. What they asked for after it is finished, so leave that alone)")
                     elif any("is set aside. Leave it alone" in x for x in self.history[self._job:start]):
                         self._note("(What was set aside above counts again, after the rest)")
-                    self._promised = self._reminded = False
                     self._resumed = self._kept = True
                     more = True
                     self.emit("plan", self.plan.count)
@@ -838,16 +860,24 @@ class Agent:
             if aside:
                 self._note(f"(They didn't answer your question. So the earlier request, “{aside[:120]}”, is set aside. Leave it alone and do only what they ask for now. "
                            'But if these words are their answer, first say {"do":"sort","as":"part"})')
+            if heard:
+                apart, self._last_words = time.monotonic() - self._last_words > TOGETHER, time.monotonic()
+                asked = self.plan.requests
+                newest = asked.items[-1][0] if asked.items else ""
+                if apart and not aside and len(asked) > len(before[0].requests) and not newest.rstrip().endswith("?") and not BOTH.match(heard[0]):
+                    asked.put_aside([n for n in asked.now() if n <= len(before[0].requests)])  # unless the model says that both count
             if self._sorting and not aside and (how := self._taken_as(len(heard[0].split()))):
                 self._note(how)
             self.emit("requests", self.plan.requests.count)
             # a second request during the first doesn't replace it: what is typed for either has to be right
             self._request = " ".join([self._request, *messages] if more else messages)[-4000:]
+            if self._resumed and not (before and before[0].requests.items):
+                self._keep(LONG)  # on the disk it still counts as stopped by them, and wouldn't be mentioned if the PC went down now
             for line in address.advice(self._request, self.spoken):
                 self._note(f"({line})")
             if not more:
                 self._kits, self._sites, self._asked_sites = set(), set(), False
-            self._careful = self._careful or needs_thought(self._request)
+            self._careful = self._careful or needs_thought(" ".join(heard))  # these words, not the whole request that they answer or add to
             if wants_closing(self._request):
                 self.executor.may_close = True
         return len(self.history) - start
@@ -856,20 +886,54 @@ class Agent:
         """What the app took the newest words for, said to the model, which understands them better than any list of phrases."""
         text, before, _, _, _, _, _, old = self._sorting
         now, had = self.plan.requests.items, before.requests.items
+        if not had and self._promised:
+            return ""  # it waits by agreement, which the model is told anyway
         if not had and old and not self._resumed:
             return (f"(The app took these words for something new. If they are about the job that was stopped, “{old[:120]}”, "
                     'first say {"do":"sort","as":"old"})')
         if not had:
             return f'(The app went on with the job that was stopped, “{old[:120]}”. If the user wants something else now, first say {{"do":"sort","as":"new"}})'
         if len(now) > len(had):
-            guess, about = "new", next((t for t, done in reversed(had) if not done), had[-1][0])
+            guess = "instead" if len(self.plan.requests.aside()) > len(before.requests.aside()) else "new"
+            about = next((t for t, done in reversed(had) if not done), had[-1][0])
         elif self.plan.requests.waits is None and before.requests.waits or self._answering and words < 4:
             return ""  # an answer, and it reads like one
         else:
             guess, about = "part", next((b[0] for a, b in zip(now, had) if a != b), had[-1][0])
         return (f'(They said this while you were at “{about[:120]}”. Begin your reply by saying how it is meant: {{"do":"sort","as":"part"}} if it adds to that, '
-                'changes it or answers you, "new" if it is one more thing to do besides that, "instead" if they want this now and no more of that. '
+                'changes it or answers you, "new" if they want both, as with one more thing to do or a quick question in between, "instead" if they want this now and no more of that. '
                 f'The app\'s guess is "{guess}")')
+
+    def _leaves(self, finished: list[int]) -> bool:
+        """All that is wanted now is done. Older requests that were put aside aren't taken up again unasked: they wait for “continue”."""
+        asked = self.plan.requests
+        wait = set(asked.aside()) - set(finished)
+        if asked.waits or not wait or set(asked.now()) - set(finished):
+            return False
+        asked.finish(finished)
+        self._set_down(self.plan, self._job, self._request)
+        self.plan = Plan()
+        self.plan.requests.items = [[t, done and n not in finished] for n, (t, done) in enumerate(asked.items, 1) if n not in wait]
+        self._former = [t for t, _ in self.plan.requests.items]
+        self._promised, self._reminded, self._sorting = True, False, None
+        self.emit("requests", self.plan.requests.count)
+        return True
+
+    def _set_down(self, plan: Plan, job: int, request: str) -> None:
+        """This job waits from now on. One that waits already stays behind it, so that none is ever forgotten for another."""
+        if self._left.requests.open() and not self._left_well and (self._set_aside() or self._left.unfinished):
+            self._behind = [*self._behind, (self._left, self._left_job, self._left_request)][-MOST:]
+        self._left, self._left_job, self._left_request, self._left_well = plan, job, request, False
+
+    def _pick_up(self) -> bool:
+        """“Continue”: the job before goes on, and what waited behind it is the next to wait. Returns whether it had been finished."""
+        self.plan, self._job, self._request, well = self._left, self._left_job, self._left_request, self._left_well
+        self.plan.doubted = False
+        self.plan.requests.resume()
+        behind = self._behind.pop() if self._behind else None
+        self._left, self._left_job, self._left_request = behind or (Plan(), 0, "")
+        self._left_well, self._promised, self._reminded = False, bool(behind), False
+        return well
 
     def _goes_on(self) -> bool:
         """Whether what was asked for before the newest words is still being worked on."""
@@ -901,6 +965,8 @@ class Agent:
         if way == "old" and not old:
             raise ActionFailed("no job was stopped. Do what the user asks for now")
         self.history[:] = [HOW.sub("", x) if x.startswith("(") else x for x in self.history]  # it has been said now, and isn't asked for any more
+        self._left_job, self._left_request, self._left_well, self._behind, self._promised, self._reminded = self._waiting
+        self._left = left
         answered = plan.requests.waits
         given = any(done and t == " ".join(text.split())[:1500] for t, done in self.plan.requests.items)  # what they asked for with these words
         if way != "old":
@@ -908,17 +974,15 @@ class Agent:
                 plan.steps, plan.facts = self.plan.steps, self.plan.facts
             plan.caught_up(self.plan)
         if way == "old":
-            self.plan, self._left, self._job, self._request = left, Plan(), self._left_job, self._left_request + " " + text
-            self.plan.doubted = False
+            self._pick_up()
+            self._request = f"{self._request} {text}"[-4000:]
             self.plan.requests.sort(text, "part")
             self._resumed = self._kept = True
         elif way == "instead" or way == "new" and not plan.requests.items:
             if waits := plan.requests.open():
-                self._left, self._left_job, self._left_request, self._left_well = plan, job, request, False
+                self._set_down(plan, job, request)
                 self.emit("info", f"I've left “{textwrap.shorten(plan.requests.items[waits[0] - 1][0], 60, placeholder='…')}” as it is. Say “continue” to go on with it.")
-                self._promised = True
-            elif not plan.requests.items:
-                self._left = left  # it stays there until they come back to it
+                self._promised, self._reminded = True, False
             self._former = [t for t, _ in plan.requests.items] or self._former
             self.plan, self._last_job, self._job, self._request = Plan(), job, start, text
             self.plan.requests.sort(text, "new")
@@ -927,7 +991,7 @@ class Agent:
             self._kits, self._sites, self._asked_sites = set(), set(), False
             self.fit.heard(text, False)
         else:
-            self.plan, self._left, self._job, self._builds = plan, left, job, True
+            self.plan, self._job, self._builds = plan, job, True
             n = self.plan.requests.sort(text, way, of)
             if answered and way == "part":
                 self.plan.requests.waits = None
@@ -943,7 +1007,8 @@ class Agent:
         cut = len(self.history) - keep
         if cut <= 0:
             return
-        start = min(self._job, self._left_job) if self._left.unfinished else self._job
+        waiting = [at for plan, at, _ in (*self._behind, (self._left, self._left_job, "")) if plan.unfinished or plan is not self._left or self._set_aside()]
+        start = min([self._job, *waiting])
         gone, stay = self.history[start:cut], []
         for i, line in enumerate(gone):
             if line.startswith("USER: ") or line.startswith("YOU (ask)"):
@@ -966,6 +1031,12 @@ class Agent:
         self.history = head + self.history[cut:]
         moved = lambda at: at - cut + len(head) if at >= cut else 0  # noqa: E731
         self._job, self._left_job, self._last_job = moved(self._job), moved(self._left_job), moved(self._last_job)
+        self._behind = [(plan, moved(at), request) for plan, at, request in self._behind]
+        if self._sorting:  # the model may still say how the newest words are meant, and then it goes back to these places
+            text, plan, left, request, first, job, builds, old = self._sorting
+            self._sorting = text, plan, left, request, moved(first), moved(job), builds, old
+            at, of, well, behind, *told = self._waiting
+            self._waiting = (moved(at), of, well, [(p, moved(j), r) for p, j, r in behind], *told)
 
     def _failed_step(self, action: dict, obs: Observation, why: str) -> None:
         """Notes it, and remembers it for the time when the line itself is left out. The number of a control means nothing by then."""
@@ -983,33 +1054,18 @@ class Agent:
         for key in [k for k, (said, _) in self._slips.items() if k[0] == "kept" and said.startswith(name)]:
             del self._slips[key]
 
-    def _hold_on(self, why: str, over, limit: float = 0) -> bool:
-        """Something outside is in the way in the middle of a job. Wait until it is over, and then go on. False if it took too long."""
+    def _hold_on(self, why: str, over, limit: float = 0, words: bool = True) -> bool:
+        """Something outside is in the way in the middle of a job. Wait until it is over, and then go on. False if it took too long.
+        New `words` end the wait, unless nothing can be done about them before it is over."""
         if why:
             self.emit("info", why)
         begun = time.monotonic()
         while not over():
-            if self._stop or self._inbox or limit and time.monotonic() - begun > limit:
+            if self._stop or words and self._inbox or limit and time.monotonic() - begun > limit:
                 return self._stop or bool(self._inbox)
             time.sleep(0.25)
         self._acted = time.monotonic()
         return True
-
-    def _scroll_spot(self, hwnd: int) -> tuple[int, int] | None:
-        """Where the pointer must go for the wheel to move the main content. None if it's fine where it is."""
-        x, y = win32.cursor()
-        if win32.window_at(x, y) == hwnd:
-            under = self.inspector.glance(x, y)
-            if under and under[0].kind in CONTENT:
-                return None
-        left, top, right, bottom = win32.window_rect(hwnd)
-        focused = (self.inspector.focused() or [None])[0]
-        if focused and focused.kind in ("document", "edit") and focused.rect[3] - focused.rect[1] > 100:
-            x, y = focused.center
-            if left < x < right and top < y < bottom and win32.window_at(x, y) == hwnd:
-                return x, y
-        l, t, r, b = win32.monitor_of(hwnd).box
-        return (max(left, l) + min(right, r)) // 2, (max(top, t) + min(bottom, b)) // 2
 
     def _moves(self, text: str, front, screens: tuple) -> list | None:
         """The windows to move, if that is all that's asked. An empty list means back to where they were."""
@@ -1022,6 +1078,7 @@ class Agent:
             if self._inbox != [text]:
                 return False
             self._inbox = []
+        at = len(self.history)
         self._note(f"USER: {text}")
         begun, front, told = time.monotonic(), win32.foreground(), []
         if not moves:
@@ -1031,7 +1088,7 @@ class Agent:
                 win32.put_back(h, spot)
             self._were, self._were_at = again, time.monotonic()  # said once more, it goes there again
             told.append("put back where it was" if len(again) == 1 else "put them back where they were")
-            moves = [arrange.Move(win32.describe(h)) for h in again]
+            moves = [arrange.Move(win32.describe(h), "minimize" if win32.was_small(were[h]) else "") for h in again]
         else:
             self._were, self._were_at = {m.window.hwnd: win32.spot_of(m.window.hwnd) for m in moves}, time.monotonic()
             windows = list(dict.fromkeys(m.window for m in moves))
@@ -1049,7 +1106,7 @@ class Agent:
                     told.append(self.executor.run(step, obs))
                 except Interrupted:
                     self._note(f"INTERRUPTED {_short(step)}")
-                    return False
+                    return self._to_the_model(text, at)
                 except ActionFailed as exc:
                     self._note(f"FAILED {_short(step)}: {exc}")
                     told.append(str(exc))
@@ -1097,7 +1154,7 @@ class Agent:
             action = {"do": "open", "target": app} if not instant.fits(on_screen, elements) else None
         elif action["do"] == "scroll":
             action = {k: v for k, v in action.items() if k not in ("x", "y")} | {"quick": True}
-            if spot := self._scroll_spot(hwnd):
+            if spot := self.executor.scroll_spot(hwnd):
                 action |= {"x": (spot[0] - screen[0]) * 1000 / (screen[2] - screen[0]), "y": (spot[1] - screen[1]) * 1000 / (screen[3] - screen[1])}
         if isinstance(action, dict) and isinstance(action.get("screen"), str):  # “the other screen”, “the left screen”
             action = instant.which_screen(action, own, screens)
@@ -1107,6 +1164,7 @@ class Agent:
             if self._inbox != [text]:
                 return False  # they have said more meanwhile
             self._inbox = []
+        at = len(self.history)
         self._note(f"USER: {text}")
         begun = time.monotonic()
         if action["do"] != "scroll":  # they may be scrolling to what the answer is about
@@ -1121,11 +1179,11 @@ class Agent:
                                                                (screen[2] - screen[0], screen[3] - screen[1]), monitors=screens))
         except Interrupted:
             self._note(f"INTERRUPTED {_short(action)}")
-            return False
+            return self._to_the_model(text, at)
         except ActionFailed as exc:
             self._note(f"FAILED {_short(action)}: {exc}")
             if "did not allow" not in str(exc):
-                return False
+                return self._to_the_model(text, at)
             self.emit("step", "Not done, as you asked")
             return True
         finally:
@@ -1137,6 +1195,13 @@ class Agent:
         self.emit("step", telling.finished(result))
         return True
 
+    def _to_the_model(self, text: str, at: int) -> bool:
+        """The quick way didn't work. The words are taken in like any others, so that everything is checked against them and not against the request before."""
+        del self.history[at]  # they are written down again then
+        with self._cond:
+            self._inbox.insert(0, text)
+        return False
+
     def _wait_if_paused(self) -> bool:
         """False when the task was stopped."""
         with self._cond:
@@ -1147,7 +1212,7 @@ class Agent:
                 front = win32.foreground()
                 while self._pause and not self._stop:
                     self._cond.wait(0.1)
-                    if win32.idle_seconds() > RESUME_AFTER and time.monotonic() > self.typing_until:
+                    if self.takeover.let_go() > RESUME_AFTER and time.monotonic() > self.typing_until:
                         self._pause = False  # they have let go
                 if not self._stop:
                     now = win32.foreground()
@@ -1181,18 +1246,21 @@ class Agent:
             self._reply = ""  # new work starts a new card, which takes the place of the old one
             self.shown.pop(REPLY, None)
             self._former = [t for t, _ in self.plan.requests.items]
-            waiting = self._well and self._promised and bool(self._left.requests.open()) and not self._left_well  # they were told that “continue” brings it back
-            if not waiting and (self.plan or not self._left.unfinished):  # a quick question in between doesn't displace an unfinished job
-                if self._set_aside():
+            waits = self._promised and bool(self._left.requests.open()) and not self._left_well  # they were told that “continue” brings it back
+            # Something quick in between doesn't displace an unfinished job, if it came to its end. If not, “continue” means that one, and the older one waits behind it
+            ended = self._well and not self.plan or not self.plan.requests.items
+            if not (waits and self._well or self._left.unfinished and ended):
+                if self._aside and self._set_aside():
                     self.plan, self._request, self._job = self._joined()
                     self._well = False
-                self._promised = self._reminded = False
-                self._left, self._left_job, self._left_request, self._left_well = self.plan, self._job, self._request, self._well
+                    self._left = Plan()
+                self._set_down(self.plan, self._job, self._request)
+                self._left_well, self._promised, self._reminded = self._well, False, False
             self.plan, self._well = Plan(), False
             self._last_job, self._job = self._job, len(self.history)
             if not self._left.unfinished:  # they may come back to it with “continue”
                 self._dropped, self._slips = (0, []), {}
-            self.history = [OLD_PLACES.sub("", x) if x.startswith(("OK ", "FAILED ")) else x for x in self.history]  # another screen now
+            self._forget_places()
             self._acted_on, self._effect, self._came_of = None, "", None
             self._resumed = self._kept = False
         self._builds, self._asked, self._answering = self._asked, False, self._asked
@@ -1227,7 +1295,7 @@ class Agent:
                 if not self.progress.done:
                     raise BrainError(LOCKED)
                 self._hold_on("The PC is locked or shows a Windows permission prompt. I'll carry on once that is over.",
-                              lambda: not win32.locked())
+                              lambda: not win32.locked(), words=False)
                 self._note("The PC was locked for a while. Things may have changed")
                 continue
             words += self._take_messages()  # new words go last, after the screen
@@ -1304,6 +1372,10 @@ class Agent:
         self.emit("info", f"I stopped after {steps} steps. Tell me to continue if you want.")
         self._note("Stopped at the step limit")
 
+    def _forget_places(self) -> None:
+        """Where things were in an earlier job means nothing any more. Done as soon as a job ends, because the server reads the history before the next one begins."""
+        self.history = [OLD_PLACES.sub("", x) if x.startswith(("OK ", "FAILED ")) else x for x in self.history]
+
     def _over(self, steps: int) -> None:
         with self._cond:  # nothing can be asked for in between
             self._at_it = False
@@ -1324,8 +1396,11 @@ class Agent:
         """The job in hand together with the one that was set aside, which must not get lost whatever becomes of this one.
         It comes after the others, so that the numbers of those stay as the model has used them."""
         plan = copy.deepcopy(self.plan)
-        known = {t for t, _ in plan.requests.items}
+        known, had = {t for t, _ in plan.requests.items}, len(plan.requests)
         plan.requests.items += [[t, False] for t, done in self._left.requests.items if not done and t not in known]
+        if not self._aside:  # it waits until they say “continue”
+            plan.requests.put_aside(list(range(had + 1, len(plan.requests) + 1)))
+            return plan, f"{self._left_request} {self._request}"[-4000:], min(self._job, self._left_job)
         plan.steps, plan.facts = self._left.steps + plan.steps, list(dict.fromkeys(self._left.facts + plan.facts))
         return plan, f"{self._left_request} {self._request}"[-4000:], min(self._job, self._left_job)
 
@@ -1399,9 +1474,29 @@ class Agent:
             self.watcher.wait(0.02)
         return insight.other(seen.grey, self.watcher.small, *spot, touched)
 
+    def _let_it_come(self, obs: Observation) -> None:
+        """A key goes to whatever window is in front. The one that the last step opens takes a moment to get there, and until then
+        the key would land in the old one. Only as long as the screen may still change."""
+        while not self.watcher.settled(self._acted) and win32.foreground() == obs.window.hwnd:
+            self._check()
+            self.watcher.wait(0.02)
+
     def _still_true(self, obs: Observation) -> bool:
         hwnd = win32.foreground()
-        return self.watcher.version == obs.version and (hwnd == obs.window.hwnd or win32.is_own(hwnd))
+        if hwnd != obs.window.hwnd and not win32.is_own(hwnd):
+            return False
+        version = self.watcher.version
+        return version == obs.version or self._elsewhere == (id(obs), version) or self._changed_beside(obs, version)
+
+    def _changed_beside(self, obs: Observation, version: int) -> bool:
+        """Is all that has changed since in windows that have nothing to do with this, such as a chat beside it? Then the reply still holds."""
+        now = win32.describe(obs.window.hwnd)
+        ours = [w.hwnd for w in win32.list_windows(titled_only=False) if w.cls == "#32768" or w.pid == now.pid and w.cls not in SHELL]  # its menus and pop-ups too
+        if now.title != obs.window.title or {w.hwnd for w in win32.list_windows()[:12]} != {w.hwnd for w in obs.windows} or tuple(win32.notifications()) != obs.notices \
+                or self.watcher.changed_in([win32.frame(obs.window.hwnd), *map(win32.window_rect, ours), *(e.rect for e in obs.elements)], obs.version):
+            return False
+        self._elsewhere = id(obs), version  # this is asked again and again
+        return True
 
     def _confirm(self, obs: Observation, final: bool) -> None:
         """The model was asked before the screen had settled. Hold its first action until it has,
@@ -1538,7 +1633,8 @@ class Agent:
 
     def _about_to_send(self, hwnd: int) -> None:
         if self._draft[0] and self._draft[1] == hwnd and self.settings.check_work:
-            self._words_before = {e.name for e in self.inspector.inside(hwnd) if e.kind == "text"}
+            there = self.inspector.inside(hwnd)
+            self._words_before = None if there is None else {e.name for e in there if e.kind == "text"}
 
     def _typed_box(self, boxes: list[Element]) -> Element | None:
         """The box the text went into, as it is now. It may have shrunk or moved a little since."""
@@ -1558,6 +1654,11 @@ class Agent:
         while True:
             self._check()
             listed = self.inspector.inside(hwnd)
+            if listed is None or not listed and win32.user32.IsWindow(hwnd):  # it doesn't answer, which says nothing about the message
+                if time.monotonic() - begun > max(SENT_WAIT, limit):
+                    return None
+                time.sleep(0.05)
+                continue
             boxes = [e for e in listed if e.kind in ("edit", "document") and not e.password]
             seen = seen or any(e.kind == "edit" for e in boxes)
             if (mine := self._typed_box(boxes)) is not None:
@@ -1760,6 +1861,9 @@ class Agent:
             lines.append("You have on the screen: " + "; ".join(f"{n} ({t!r})" for n, t in list(shown.items())[-30:]))
         if not said or self._asked:
             lines += self.plan.tell()
+        if self._promised and not self._left_well and (wait := self._left.requests.open()):
+            lines.append("Put aside until the user says continue: " + "; ".join(f"“{self._left.requests.items[n - 1][0][:120]}”" for n in wait[:4])
+                         + '. Leave it alone. Only if the newest words are about it, first say {"do":"sort","as":"old"}')
         if self.talking and not said:
             lines.append("(The user is still talking. Start on what is already clear, and hold back anything the rest "
                          "of the sentence could change.)")
@@ -1778,7 +1882,8 @@ class Agent:
                 content += [{"type": "text", "text": ICONS_BELOW}, {"type": "image_url", "image_url": {"url": obs.icons}}]
             if last:
                 content.append({"type": "text", "text": last})
-        return [{"role": "system", "content": self._system()},
+        needs = kits.wanted(said or (self._heard_yet if ahead else ""), obs.window) if (said or ahead) and not self._asked else None  # for the next job, whatever the last one needed
+        return [{"role": "system", "content": self._system(needs)},
                 {"role": "user", "content": "So far:\n" + models.plain("\n".join(self.history[:cut]))},
                 {"role": "user", "content": content}]
 
@@ -1789,12 +1894,19 @@ class Agent:
         touched: list[tuple] = []  # where this reply has clicked and drawn
         unseen: list[str] = []  # what this reply has done, which the model can't have seen yet
         typed, hold = "", None  # a long text that is going in while the model writes it
+        by_name = True  # whether every step so far went to a control that Windows knows, and none to a place on the picture
+        stirred = False  # whether the step before this one, in the same reply, may have brought up another window
         wrote: list[str] = []  # the texts it typed, which prove nothing when they show up
         first, away, named = obs, False, ""  # what the model saw, whether that is gone, and the control it last named ahead
         started, worked = time.monotonic(), self.progress.done
         timing = {"first_action": None}
         self.timings.append(timing)
+        burst, self._burst = self._burst, None
+        if burst is not None and not early and self._careful:
+            self._tell_effect(obs, words)
+            self._careful = not self._all_shown(burst, obs)
         careful, self._careful = self._careful and self.settings.think_when_stuck, False
+        careful = early.careful if early else careful
         self.thought += careful
         self._was_careful = careful
         if where := research.site(obs):
@@ -1869,6 +1981,8 @@ class Agent:
                         self._asked_sites = True  # once: they may have asked for one site only, and then the model knows better
                         self._note(f"CHECK: {few}. If the user wants it from one place only, or no more can be found, go on as you were")
                         return False, True
+                    if kind == "done" and (partly or mine is None) and self._leaves(mine or asked.now()):
+                        asked, partly, mine = self.plan.requests, False, None  # the newest is done, and the older ones wait for “continue”
                     if partly:
                         text = str(action.get("text") or "").strip()
                         new = [n for n in mine if n in asked.open()]
@@ -1877,7 +1991,7 @@ class Agent:
                         acted = started_work or bool(new) or not self._told_next
                         self._told_next = not new
                         self._note((f"YOU (done with {', '.join(map(str, mine))}): {text}" if new else f"ALREADY FINISHED: {', '.join(map(str, mine))}")
-                                   + f"\nGo on with request {asked.next()}" + ("." + more if min(asked.open()) < max(mine) and (more := self._enough()) else ""))
+                                   + f"\nGo on with request {asked.next()}" + ("." + more if min(asked.now()) < max(mine) and (more := self._enough()) else ""))
                         if new:
                             self._draft, self._unsent = ("", 0), ""
                             self.emit("requests", asked.count)
@@ -2000,6 +2114,8 @@ class Agent:
                         self.emit("trace", "The screen changed where I was about to click, so I'm looking again")
                         self._note(f"LOOK: the last step changed what is on the screen there, so {_short(action)} and everything after it was NOT done. Go by the screen as it is now")
                         return False, True
+                    if stirred and kind == "key":
+                        self._let_it_come(obs)
                     self._hands_on()
                     self._let_them_type()
                     target = _aimed_at(action, obs) if kind == "click" else None
@@ -2096,10 +2212,12 @@ class Agent:
                         self.learned.clicked(obs.window, obs.by_id.get(action.get("id")), obs.elements, self.executor.words)
                     else:
                         self.learned.nothing()
+                    stirred = may_open(action, obs.by_id.get(action.get("id")))
                     if kind in ("click", "drag", "key", "type"):
                         touched.append(self._own(action, first))
-                    if not result.startswith("closed “"):  # that was checked on the spot
+                    if not result.startswith("closed “") and kind not in ("place", "capture"):  # those were checked on the spot
                         unseen.append(kind)
+                    by_name &= kind == "type" or kind == "click" and isinstance(action.get("id"), int) and self.executor.by_eye is None
                     if kind == "type":
                         wrote.append(action["text"].casefold())
                     if kind == "type" and self.settings.check_work and (slip := self.progress.slipped(action["text"], self._known())):
@@ -2136,8 +2254,18 @@ class Agent:
             raise
         finally:
             timing["total"] = time.monotonic() - started
-        self._careful = self._careful or self.progress.done - worked >= BURST
+        if self.progress.done - worked >= BURST:
+            self._burst = wrote if by_name else None
+            self._careful = True
         return False, acted
+
+    def _all_shown(self, wrote: list[str], obs: Observation) -> bool:
+        """Is it plain to see that a long run of steps worked? The screen has answered, and every text stands in a box of its own.
+        Then the next reply needs no thought beforehand; “done” is checked as always."""
+        if self._came_of is None or self._came_of.effect == outcome.NOTHING or self._failed:
+            return False
+        boxes = [e.value.casefold().strip() for e in obs.elements if e.kind in ("edit", "document", "combobox", "cell") and e.value]
+        return all(boxes.count(t.strip()) >= wrote.count(t) if len(t) < 60 else any(t.strip()[:60] in b for b in boxes) for t in wrote)
 
     def _tell_effect(self, obs: Observation, words: int) -> None:
         """What came of the last steps, in one line that is put right at every look until something else is done."""
@@ -2208,7 +2336,8 @@ class Agent:
             if unclear and quiet > 0.3:
                 raise unclear
             patience = ahead.LOADING if self.watcher.loading(acted) or ahead.blank_page(now.elements) else \
-                ahead.SLOW_START if opening else ahead.GIVE_UP if answer else ahead.UNANSWERED
+                ahead.SLOW_START if opening else ahead.GIVE_UP if answer else ahead.UNANSWERED if text else \
+                max(ahead.GIVE_UP, ahead.UNANSWERED - (begun - acted))  # counted from the last step: long after it nothing more will come
             if waited > (ahead.OPENING if opening else ahead.LIMIT) or quiet > patience:
                 raise ActionFailed(f"“{(name or text)[:60]}” " + (
                     "did not appear" if not place else "was already there and nothing new came" if again else
@@ -2355,6 +2484,10 @@ class Agent:
             time.sleep(0.03)
         return "the user has done nothing yet"
 
+    def writing(self, on: bool) -> None:
+        """They are typing in one of our windows, or have just finished there."""
+        self.typing_until = time.monotonic() + TYPING_HOLD if on else 0.0
+
     def _let_them_type(self) -> None:
         """Windows has one keyboard focus, so wait rather than pull it out from under the person."""
         while time.monotonic() < self.typing_until:
@@ -2368,10 +2501,11 @@ class Agent:
 
         def read():
             try:
-                for text in stream:
+                for text in stream:  # empty while it thinks
                     if left.is_set():
                         break
-                    box.put(text)
+                    if text:
+                        box.put(text)
                 box.put(None)
             except Exception as exc:
                 box.put(exc)
@@ -2433,8 +2567,7 @@ def _partly(typed: str) -> str:
     return f". Already typed {len(typed)} characters, ending {typed[-40:]!r}" if typed else ""
 
 
-# PowerShell, cmd, bash and the like, Python, a database. Perhaps with a command after it that wasn't entered yet
-READY = re.compile(r"^\s*(?:\([^)]+\)\s*)?(?:PS\s+\S[^>]*>|[A-Za-z]:\\[^>]*>|\[?[\w.-]+@[^$#%>]*[$#%>]|~?[$#%❯»➜](?=\s|$)|>>>|In \[\d+\]:|[\w.-]+(?:=[#>*]*|)>(?=\s|$))")
+READY = safety.READY
 
 
 AGAIN = {"the same thing was just sent": "the same thing was already sent, as far as can be told", "this was just paid": "this was already paid, as far as can be told"}

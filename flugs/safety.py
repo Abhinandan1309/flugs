@@ -7,7 +7,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -22,6 +22,7 @@ class Ask:
     kind: str = ""  # one of KINDS, if it can't be taken back or speaks for the user
     warning: str = ""  # what doesn't fit the request
     also: str = ""  # its kind where every such step gets the pause, not only what is final
+    whole: str = ""  # the reason uncut, where a long command had to be shortened to be read in time
 
 
 # What gets the pause. The list follows what OpenAI and Google tell developers to confirm right before the final step
@@ -64,7 +65,7 @@ def lasting(label: str, whole: bool = False) -> str:
     label = label.replace("’", "'").replace("&", "").strip()
     if not whole and ABOUT.match(label):
         return ""
-    before = r"\b" if whole else r"^\W*(?:[\w']+\W+){0,2}"
+    before = r"\b" if whole or re.match(r"\W*yes\b", label, re.I) else r"^\W*(?:[\w']+\W+){0,2}"  # “Yes, …” is an answer, and says as a sentence what to
     if whole and re.search(r"\breplace\b|\boverwrite\b|already exists", label, re.I):
         return "delete"
     found = [(m.end(), kind) for kind, verbs in LASTING.items() if (m := re.search(rf"{before}(?:{verbs})\b", label, re.I))]
@@ -166,8 +167,10 @@ MESSAGING_APPS = {
     "whatsapp.exe", "whatsapp.root.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe",
     "telegram.exe", "signal.exe", "outlook.exe", "olk.exe", "thunderbird.exe", "zoom.exe", "skype.exe",
 }
+# The part of a title that names the site: “Inbox (3) - Gmail”, but not “Sales outlook 2027.xlsx”
 MESSAGING_TITLES = re.compile(
-    r"whatsapp|slack|microsoft teams|discord|telegram|messenger|google chat|gmail|outlook|linkedin", re.I)
+    r"\W*(?:\(\d+\+?\)\s*)?(?:whatsapp|slack|(?:microsoft )?teams|discord|telegram|(?:facebook )?messenger|google chat|(?:google )?gmail|(?:microsoft )?outlook|linkedin)(?:\.com|\.live\.com)?"
+    r"(?: (?:web|web app|on the web|for web|business|messaging|\([^)]*\)))*\W*", re.I)
 SHELL_APPS = {
     "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe",
     "powershell_ise.exe", "wsl.exe", "bash.exe", "mintty.exe", "wt.exe",
@@ -180,7 +183,7 @@ LOCKING_KEYS = {"win+l", "ctrl+alt+del", "ctrl+alt+delete"}
 
 
 def is_messaging(win: Window) -> bool:
-    return win.process in MESSAGING_APPS or bool(MESSAGING_TITLES.search(win.title))
+    return win.process in MESSAGING_APPS or win.process.lower() not in PAPERS and any(MESSAGING_TITLES.fullmatch(part) for part in re.split(r"\s+[-—–|•·]\s+|\s*\|\s*", win.title))
 
 
 def is_shell(win: Window) -> bool:
@@ -208,7 +211,7 @@ def risky_label(chain: list[Element]) -> str | None:
 
 AGREEING = re.compile(r"ok|yes|yes to all|yes,? .{1,30}|continue|proceed|next|i'?m sure", re.I)
 SERIOUS = re.compile(r"\b(delete|remove|erase|discard|permanently|can'?(no)?t be undone|pay|purchase|send|uninstall|"
-                     r"overwrite|replace|factory reset|transfer)\b", re.I)
+                     r"overwrite|replace|factory reset|transfer)\b|\bformat (?:[a-z]:|(?:the|this|your) (?:[\w-]+ )?(?:disk|drive|volume|partition|card|stick))", re.I)
 
 
 def agreeing(label: str) -> bool:
@@ -222,8 +225,10 @@ def check_agree(label: str, question: tuple[str | None, bool], win: Window) -> A
     text, dialog = question
     if text is None and agreeing(label):
         return Ask(f"Click “{label}” in “{win.title}”. Flugs couldn't read what it asks")
-    if text and agreeing(label) and (RISKY if dialog else SERIOUS).search(text.replace("’", "'")):
-        return Ask(f"Click “{label}” in “{win.title}”, which asks: {text[:200]}", lasting(text, whole=True))
+    if text and agreeing(label) and (SERIOUS.search(text.replace("’", "'")) or dialog and RISKY.search(text.replace("’", "'"))):
+        # A plain question about something serious counts, also where its verb isn't one of those above
+        kind = lasting(text, whole=True) or ("delete" if dialog and "?" in text and SERIOUS.search(text.replace("’", "'")) else "")
+        return Ask(f"Click “{label}” in “{win.title}”, which asks: {text[:200]}", kind)
     return None
 
 
@@ -248,6 +253,15 @@ HUMAN = re.compile(r"\b(?:i'?m|i am) (?:not a robot|(?:a )?human)\b|\b(?:verify|
 
 # Programs that open a connection to another computer. Which one it is should be seen before it happens
 REMOTE_TOOL = re.compile(r"\bmstsc\b|\bremote (?:desktop|access|control|support)\b|\brdp\b|\bvnc\b|vncviewer|anydesk|teamviewer|\bputty\b|mobaxterm|\bssh\b", re.I)
+
+
+def check_connect(elements: list[Element], win: Window) -> Ask | None:
+    """Enter where a connection is being set up: there is a box for the computer, or a Connect button. In one that is open already,
+    or in a document about it, Enter is only Enter."""
+    if REMOTE_TOOL.search(f"{win.process} {win.title}") and win.process.lower() not in BROWSERS and any(
+            e.kind in PRESSABLE and plain(e.name).strip().lower() == "connect" or e.kind in ("edit", "combobox") and re.search(r"\b(?:computer|host|address)\b", e.name, re.I) for e in elements):
+        return Ask(f"Press Enter in “{win.title}”, which connects", "connect")
+    return None
 
 
 def check_click(chain: list[Element] | None, win: Window, near: str = "") -> Ask | None:
@@ -353,18 +367,39 @@ def check_form(box: Element | None, elements: list[Element], win: Window) -> Ask
     return Ask(f"Press Enter in “{win.title}”, which presses “{button.name}”", lasting(plain(button.name)))
 
 
+# PowerShell, cmd, bash and the like, Python, a database. Perhaps with a command after it that wasn't entered yet
+READY = re.compile(r"^\s*(?:\([^)]+\)\s*)?(?:PS\s+\S[^>]*>|[A-Za-z]:\\[^>]*>|\[?[\w.-]+@[^$#%>]*[$#%>]|~?[$#%❯»➜](?=\s|$)|>>>|In \[\d+\]:|[\w.-]+(?:=[#>*]*|)>(?=\s|$))")
+
+
+def at_prompt(shown: str) -> str:
+    """The command that stands at the prompt of a terminal, such as one brought back with the arrow keys. Nothing if that can't be told."""
+    rows = shown.rstrip().split("\n")[-8:]  # a long one goes on in the next rows
+    for i in range(len(rows) - 1, -1, -1):
+        if m := READY.match(rows[i]):
+            return (rows[i][m.end():] + "".join(rows[i + 1:])).strip()
+    return ""
+
+
+def running(command: str, win: Window) -> Ask:
+    """What a command is about to do, in full if that can be read in a few seconds. Of a longer one, both ends and how much is between them."""
+    command = command.strip()
+    line = re.sub(r"\s*\n\s*", " ↵ ", command)  # many short lines would make a card taller than the screen
+    short = line if len(line) <= 400 else f"{line[:230]} … ({len(line) - 380:,} characters left out here) … {line[-150:]}"
+    return Ask(f"Run “{short}” in “{win.title}”", whole=f"Run “{command}” in “{win.title}”" if short != command else "")
+
+
 def check_submit(win: Window, focused: list[Element] | None, command: str = "") -> Ask | None:
     """Pressing Enter, or typing text that contains a line break. `command` is what was typed there so far."""
     if is_shell(win):
         if harsh(command):
-            return Ask(f"Run “{command.strip()[:160]}” in “{win.title}”", "run")
-        return Ask(f"Run “{command.strip()[:160]}” in “{win.title}”" if command.strip() else f"Run a command in “{win.title}”", also="" if only_looks(command) else "run")
-    if harsh(command) and takes_commands(win, focused) and (is_console(win, focused) or SYNTAX.search(command)):
-        return Ask(f"Run “{command.strip()[:160]}” in “{win.title}”", "run")
+            return replace(running(command, win), kind="run")
+        return replace(running(command, win) if command.strip() else Ask(f"Run a command in “{win.title}”"), also="" if only_looks(command) else "run")
+    if harsh(command) and takes_commands(win, focused) and (is_console(win, focused) or any(harsh(x) and SYNTAX.search(x) for x in re.sub(r"[\\`^]\n", " ", command).split("\n"))):
+        return replace(running(command, win), kind="run")
     if label := ends_session(focused, win):
         return Ask(f"Press “{label}” in “{win.title}”", "power")
-    if REMOTE_TOOL.search(f"{win.process} {win.title}") and win.process.lower() not in BROWSERS and not (focused and (focused[0].password or focused[0].kind in PRESSABLE and plain(focused[0].name).strip().lower() != "connect")):
-        return Ask(f"Press Enter in “{win.title}”, which connects", "connect")
+    if ask := check_connect((focused or [])[:1], win):
+        return ask
     if is_messaging(win):
         looking = focused and ADDRESSING.search(focused[0].name)
         return Ask(f"Press Enter in “{win.title}”, which may send a message", "" if looking else "send")

@@ -13,13 +13,13 @@ import threading
 from pathlib import Path
 
 from . import safety
-from .uia import page_site
+from .uia import SHELL, page_site
 
 FILE = Path(__file__).resolve().parent.parent / "learned.json"
 OPENERS = {"button", "splitbutton", "menuitem"}
 KEEP = {"button", "splitbutton", "menuitem", "edit", "combobox", "checkbox", "radio"}
 FEW, MOST, SHOWN, APPS = 1, 14, 12, 60  # new controls worth noting, kept for each button, buttons told about, apps kept
-SHELL = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}
+WATCHED = 3  # times a button did nothing final before it counts as harmless. The first time a form may only have had a mistake in it
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
 CONTENT = re.compile(r"\d{3}|@|https?:|\n")  # numbers, addresses, links
 
@@ -65,16 +65,18 @@ class Learned:
     def _learn_final(self, window, elements) -> None:
         """“Message sent” right after a button that got no pause: from now on it does."""
         last, self._last = self._last, None
-        if last and place(window) == last[0]:
+        if last and place(window) == last[0] and (seen := elements() if callable(elements) else elements):  # nothing at all: it couldn't be read
+            kind = safety.happened(last[2], seen)
             with self._lock:
                 known = self.apps.setdefault("final " + last[0], {})
-                known[last[1]] = [safety.happened(last[2], elements() if callable(elements) else elements)]
+                known[last[1]] = [kind] if kind else [*known.get(last[1], []), ""][:WATCHED]
                 while len(known) > 80:
                     known.pop(next(iter(known)))
 
     def wonders(self, window, name: str) -> bool:
-        """Whether it has yet to be seen what this button does. Looking costs a moment, so it's done once."""
-        return safety.unknown(name or "") and name.strip() not in self.apps.get("final " + place(window), {})
+        """Whether it has yet to be seen what this button does. Looking costs a moment, so it's done only a few times."""
+        seen = self.apps.get("final " + place(window), {}).get((name or "").strip(), [])
+        return safety.unknown(name or "") and not any(seen) and len(seen) < WATCHED
 
     def final(self, window, name: str) -> str:
         """What this button turned out to do for good, if that was seen before."""

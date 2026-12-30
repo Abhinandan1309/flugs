@@ -38,6 +38,18 @@ def test_what_is_there_already_is_not_typed_again(start):
     assert "The box now holds exactly this text" in told and "already holds exactly this text" in told
 
 
+def test_replacing_a_text_by_the_same_does_not_drop_the_steps_after_it(start):
+    """A form was filled in again after a message had covered its button. The text was there already, that counted as a failure, and Save was never pressed."""
+    pad = App(5, "Notes", "notes.exe", [Thing("edit", "Comment", (0, 100, 600, 140)), Thing("button", "Save comment", (0, 200, 120, 230))])
+    pad["Comment"].value = LETTER
+    again = act({"do": "click", "id": 1}, {"do": "key", "keys": "ctrl+a"}, {"do": "type", "text": LETTER}, {"do": "click", "id": 2})
+    desk = start(Pc(pad), [again, act({"do": "done", "text": "Saved."})])
+    desk.ask("put the comment in and save it")
+    told = "\n".join(desk.agent.history)
+    assert pad["Comment"].value == LETTER and not desk.pc.did("type") and "nothing had to be typed" in told
+    assert "clicked “Save comment”" in told
+
+
 @pytest.mark.parametrize("wrong", ["Dear team,  the library is open.", "Dear team, the\nlibrary is open.", "Dear team, the library is open"])
 def test_a_space_too_many_can_be_put_right(start, wrong):
     """What a break in the middle of typing can leave. Taken for the same text, it could never be mended."""

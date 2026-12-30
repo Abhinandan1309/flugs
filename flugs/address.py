@@ -21,8 +21,8 @@ def written(text: str) -> str:
 
     def sign(m):
         word = re.sub(r"\s", "", m[1].lower())
-        if word in ("dash", "hyphen") and not NAME.search(text[:m.start()]):
-            return m[0]
+        if not NAME.search(text[:m.start()]):
+            return m[0]  # it may be the sign itself: “press the backslash key”
         return SIGNS[word]
     text = SAID.sub(sign, text)
     text = re.sub(r"\w+(?:[_\\]\w+)+", lambda m: m[0].lower() if "\\" in m[0] or m[0].count("_") else m[0], text)
@@ -115,6 +115,8 @@ def advice(request: str, spoken: bool, known: list[tuple[str, str]] | None = Non
     lines = []
     if spoken:
         lines += [f"They said “{m[0]}”. If that is a mail address or a user name, it is typed {joined(m)}. If it is a place to look or go, leave it" for m in MAIL.finditer(request)][-3:]
+        lines += [f"They said “{m[0]}”. If that is a name, it is typed {m[1]}{SIGNS[re.sub(r'\s', '', m[2].lower())]}{m[3]}. If they mean the sign itself, leave it"
+                  for m in re.finditer(r"([\w.]+)\s+(under ?score|back ?slash)\s+([\w.]+)", request, re.I)][-3:]
     if odd and not good:
         lines.append(f"“{odd[-1]}” is not a whole IP address: it needs four numbers from 0 to 255. "
                      f"{'It was probably misheard or cut off. ' if spoken else ''}Don't type it. Say what you heard and ask for the address")

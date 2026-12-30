@@ -470,10 +470,12 @@ def test_two_jobs_set_aside_in_a_row_are_both_kept(start):
     from tests.test_any_order import programs
     from tests.whole_app import act
     replies = [{"do": "ask", "text": "Please sign in on the ticket page. I'll go on after that."}, {"do": "ask", "text": "Please sign in on the dashboard. I'll go on after that."},
-               {"do": "done", "text": "Leo knows."}, {"do": "done", "for": "all", "text": "Both are done."}]
+               {"do": "done", "text": "Leo knows."}, {"do": "done", "text": "The build time is in."}, {"do": "done", "text": "The ticket is moved."}]
     desk = start(programs(), lambda messages: act(replies.pop(0)), second_look=False, check_work=False)
     for text in ("Move ticket PAY-412 to in review", "Put the build time from the dashboard into the sheet", "Reply to Leo that the review is on Friday"):
         desk.say(text), desk.finish()
+    desk.say("Continue"), desk.finish()  # the newest of them first
+    assert [x[0] for x in desk.agent.plan.requests.items] == ["Put the build time from the dashboard into the sheet"]
+    assert any("Move ticket PAY-412 to in review" in str(text) and "still waiting" in str(text) for _, text in desk.ui.lines)
     desk.say("Continue"), desk.finish()
-    assert [x[0] for x in desk.agent.plan.requests.items] == ["Move ticket PAY-412 to in review", "Put the build time from the dashboard into the sheet"]
-    assert any("“Move ticket PAY-412 to in review” and “Put the build time" in h for h in desk.agent.history)
+    assert [x[0] for x in desk.agent.plan.requests.items] == ["Move ticket PAY-412 to in review"] and not replies

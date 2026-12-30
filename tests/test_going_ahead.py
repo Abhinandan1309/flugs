@@ -130,6 +130,23 @@ def test_the_program_behind_a_start_menu_entry():
     assert apps.exe_of("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") is None and apps.exe_of("Chrome") is None
 
 
+def test_a_folder_called_flugs_isn_t_taken_for_the_app(monkeypatch):
+    k, shown = ctypes.WinDLL("kernel32"), []
+    k.CreateMutexW.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    held = k.CreateMutexW(None, False, "Flugs.OneCopy")
+    u = ctypes.windll.user32
+    monkeypatch.setattr(u, "FindWindowW", lambda *a: 5)
+    monkeypatch.setattr(u, "FindWindowExW", lambda parent, after, *a: {5: 6}.get(after.value, 0))
+    monkeypatch.setattr(u, "ShowWindow", lambda hwnd, how: shown.append(hwnd))
+    monkeypatch.setattr(u, "SetForegroundWindow", lambda hwnd: None)
+    monkeypatch.setattr(win32, "pid_of", lambda hwnd: hwnd)
+    monkeypatch.setattr(win32, "process_name", lambda pid: {5: "explorer.exe", 6: "pythonw.exe"}[pid])
+    try:
+        assert start.already_running() and shown == [6]
+    finally:
+        k.CloseHandle(held)
+
+
 def test_a_restarted_copy_waits_for_the_old_one(monkeypatch):
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateMutexW.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]

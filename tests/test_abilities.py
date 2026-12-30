@@ -70,6 +70,8 @@ def saves(monkeypatch):
     monkeypatch.setattr(capture, "picture", lambda box, name="": got.append(("picture", box, name)) or "x.png")
     monkeypatch.setattr(capture, "recording", lambda box, seconds, check, name="": got.append(("recording", box, seconds)) or "x.gif")
     monkeypatch.setattr(win32, "window_rect", lambda h: (-8, -8, 1008, 700))
+    monkeypatch.setattr(win32, "list_windows", lambda titled_only=True: [])
+    monkeypatch.setattr(win32, "notifications", lambda: [])
     return got
 
 
@@ -85,6 +87,27 @@ def test_capturing_a_control_an_area_a_window_and_everything(saves):
     for bad in ({"area": [1, 2, 3]}, {"area": [10, 10, 11, 11]}, {"id": 9}):
         with pytest.raises(ActionFailed):
             ex._do_capture(bad, OBS)
+
+
+def test_a_picture_of_a_window_shows_nothing_else(saves, monkeypatch):
+    ex, lies = executor(), win32.Window(5, "Pay slip - Viewer", "x", 77, "viewer.exe")
+    monkeypatch.setattr(win32, "frame", lambda h: (0, 0, 1000, 693) if h == WEB.hwnd else (600, 400, 900, 600))
+    monkeypatch.setattr(win32, "notifications", lambda: [])
+    monkeypatch.setattr(win32, "list_windows", lambda titled_only=True: [lies, WEB])
+    monkeypatch.setattr(win32, "window_at", lambda x, y: WEB.hwnd)  # only a see-through layer
+    ex._do_capture({"of": "window"}, OBS)
+    assert saves == [("picture", (0, 0, 1000, 693), "")]  # without the strip beside it
+    monkeypatch.setattr(win32, "window_at", lambda x, y: 5)
+    with pytest.raises(ActionFailed, match="Pay slip"):
+        ex._do_capture({"of": "window"}, OBS)
+    monkeypatch.setattr(win32, "list_windows", lambda titled_only=True: [WEB, lies])  # behind it
+    ex._do_capture({"of": "window"}, OBS)
+    aside = []
+    monkeypatch.setattr(win32, "notifications", lambda: [8])
+    monkeypatch.setattr(win32, "window_rect", lambda h: (700, 500, 1000, 640))
+    ex._make_way = lambda spots, obs, drawn=False: aside.append((spots, drawn))
+    ex._do_capture({"of": "window"}, OBS)
+    assert aside == [([(850, 570)], True)] and len(saves) == 3
 
 
 def test_charts_are_listed_and_icons_are_not():

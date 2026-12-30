@@ -242,3 +242,51 @@ def test_the_names_reach_the_speech_model_in_the_running_app(capfd):
     v._beside.submit(v._expect).add_done_callback(voice._complain)
     v._beside.shutdown(wait=True)
     assert "nothing_like_that" in capfd.readouterr().err
+
+
+def test_nothing_is_cleared_away_while_someone_speaks(ui, monkeypatch):  # noqa: F811
+    from flugs import ui as module
+    done = []
+    monkeypatch.setattr(module.gc, "collect", lambda *a: done.append(a))
+    monkeypatch.setattr(module.gc, "freeze", lambda: done.append("kept"))
+    monkeypatch.setattr(module.gc, "get_count", lambda: (0, 0, 0))
+    ui.cleaner._full -= 500
+    for who, what in ((ui.talker, "saying"), (ui.agent, "talking")):
+        setattr(who, what, True)
+        ui.cleaner._clean()
+        setattr(who, what, False)
+    assert not done
+    ui.cleaner._clean()
+    ui.cleaner._full -= 500
+    ui.cleaner._clean()
+    assert done == [(), "kept", ()]
+
+
+def test_settings_and_tuning_leave_each_others_changes_alone(ui):  # noqa: F811
+    import copy
+    s, slow, quick = ui.settings, {"thinking": True}, {"thinking": False}
+    s.extra_body = slow
+    s.note_server()
+    dialog = SettingsDialog(s)
+    ui._untuned, found = copy.deepcopy(s), copy.deepcopy(s)
+    found.extra_body = quick
+    ui._keep_tuning((found, True, []))
+    dialog.notify.setChecked(False)
+    dialog._save()
+    assert s.extra_body == quick and s.notify is False  # tuned while Settings was open
+    ui._untuned, found = copy.deepcopy(s), copy.deepcopy(s)
+    found.click_shift = [0.0, 5.0]
+    dialog = SettingsDialog(s)
+    dialog.think.setChecked(False)
+    dialog._save()
+    ui._keep_tuning((found, True, []))
+    assert s.think_when_stuck is False and s.click_shift == [0.0, 5.0]  # changed while it was being tuned
+
+
+def test_settings_say_why_another_voice_answers(ui, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QLabel
+    monkeypatch.setattr(type(ui.talker.hadley), "why_not", property(lambda self: "this PC is short of memory"))
+    ui._settings()
+    dialog = ui._windows[SettingsDialog]
+    assert any("because this PC is short of memory" in x.text() for x in dialog.findChildren(QLabel))
+    dialog.close()

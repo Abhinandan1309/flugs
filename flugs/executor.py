@@ -18,7 +18,7 @@ from . import apps, capture, dates, explorer, files, ink, safety, toolbars, uia,
 from .instant import BROWSERS
 from .opened import NOW, Opened
 from .takeover import Takeover
-from .fits import harsh
+from .fits import UNSURE, harsh
 from .uia import DIALOG, PRESSABLE, Element, Inspector
 
 
@@ -154,6 +154,15 @@ def validate(action: dict) -> None:
     if kind == "drag" and type(action.get("to_id")) is not int and not all(
             type(action.get(k)) in (int, float) for k in ("to_x", "to_y")):
         raise ActionFailed("drag needs to_id, or to_x and to_y")
+
+
+CONTENT = {"document", "edit", "text", "listitem", "treeitem", "cell"}  # scrolling here does what is meant
+CURSOR = {"up", "down", "left", "right", "home", "end", "pageup", "pagedown", "tab", "shift+tab"}  # these only go somewhere, and open or change nothing
+
+
+def may_open(action: dict, on: Element | None = None) -> bool:
+    """A step after which another window or page may come up, a moment later. A click in a text box only puts the cursor there."""
+    return action["do"] == "click" and not (on and on.kind == "edit") or action["do"] == "key" and safety.normalise(str(action["keys"])) not in CURSOR
 
 
 INSIDE_CELL = {"left", "right", "home", "end", "backspace", "delete", "ctrl+a", "shift+home", "shift+end"}
@@ -298,6 +307,7 @@ class Executor:
         self.show = files.show
         self.blanks: list[str] = []  # drags that left nothing on a picture, for the copied list
         self.by_eye: tuple[int, int] | None = None  # where the last step went, if that place was picked on the picture
+        self._all_picked = False  # everything in the box was selected by the step just before
         self.last_picture: Path | None = None
         self.captures: dict[str, Path] = {}  # by the names they were given
         self._typed: tuple[Element, float] | None = None  # the web field just typed in, until it is seen to hold text
@@ -365,11 +375,16 @@ class Executor:
             self.by_eye = spot
         return spot
 
-    def _travel(self, x: int, y: int) -> None:
+    @property
+    def watched(self) -> float:
+        """The same for what is there to be watched, such as a slide being built, or has to load on the way. It never happens in one go."""
+        return max(self.glide, 0.15)
+
+    def _travel(self, x: int, y: int, glide: float = 0.0) -> None:
         self.moving()
-        if self.glide:
+        if glide := glide or self.glide:
             (sx, sy), start = win32.cursor(), time.monotonic()
-            while (t := (time.monotonic() - start) / self.glide) < 1:
+            while (t := (time.monotonic() - start) / glide) < 1:
                 t = t * t * (3 - 2 * t)
                 win32.move(round(sx + (x - sx) * t), round(sy + (y - sy) * t))
                 time.sleep(0.008)
@@ -404,6 +419,8 @@ class Executor:
                 "name": label(action), "moving": action.get("moving") is True,
                 "shape": ("arrow" if action.get("shape") == "arrow" else "circle") if action["do"] == "point" else ""}
 
+    _recalled = 0  # the terminal where an arrow key may have brought back an earlier command
+
     _marked = _doing = ""  # the model's own word that this step is final, and the step in words
 
     @staticmethod
@@ -432,15 +449,15 @@ class Executor:
                           if e.kind in ("combobox", "edit") and "computer" in e.name.lower() and e.value.strip()), "")
             ask = safety.Ask(f"Connect to {where}" if where else ask.reason, "connect")
         if ask.kind:
-            if ask.kind == "run" and harsh(ask.reason) == "restart" and not re.search(r"\bssh\b|-computername|\s/m\s", ask.reason, re.I):
-                ask = safety.Ask(ask.reason, "power")
+            if ask.kind == "run" and harsh(ask.whole or ask.reason) == "restart" and not re.search(r"\bssh\b|-computername|\s/m\s", ask.whole or ask.reason, re.I):
+                ask = replace(ask, kind="power")
             if ask.kind == "power" and (open_ := unsaved(win32.list_windows())):
                 ask = safety.Ask(f"{ask.reason} while changes are not saved in {', '.join(open_[:4])}", "power")
             self.lasted = ask.kind
             if ask.kind == "send":
                 self.sending(win32.foreground())
             if self.vet and (warning := self.vet(ask)):
-                ask = safety.Ask(ask.reason, ask.kind, warning)
+                ask = replace(ask, warning=warning)
         if not (self.ask_first or self.review and ask.kind):
             return False
         if not (self.approve(ask.reason + (f". Careful: {ask.warning}" if ask.warning else "")) if self.ask_first else self.review(ask, rect)):
@@ -485,7 +502,7 @@ class Executor:
             moved, until = False, time.monotonic() + 1.2
             while not moved and time.monotonic() < until:  # while it slides in, its button isn't where it says it is
                 self.check()
-                shown = self.inspector.inside(hwnd)
+                shown = self.inspector.inside(hwnd) or []
                 if target and any((e.kind, e.name) == (target.kind, target.name) and overlap(e.rect, target.rect) for e in shown):
                     return
                 if aside := next((e for e in shown if e.name.startswith("Move this notification")), None):
@@ -507,6 +524,8 @@ class Executor:
         self.check()
         validate(action)
         try:
+            if action["do"] != "type":
+                self._all_picked = action["do"] == "key" and safety.normalise(str(action["keys"])) == "ctrl+a"
             if action["do"] not in ("type", "wait"):
                 self._arrived()
                 self._entry = 0
@@ -592,7 +611,11 @@ class Executor:
         """A program started from File Explorer or the desktop is started all the same."""
         if win.process.lower() != "explorer.exe" or not (item := next((e for e in (chain or [])[:4] if e.kind in ("listitem", "dataitem", "row") and e.name), None)):
             return None
-        return next((ask for f in explorer.files(win.hwnd, item.name) if (ask := safety.check_file(f))), None)
+        if (files := explorer.files(win.hwnd, item.name)) is None:
+            ending = Path(item.name).suffix
+            plainly = re.fullmatch(r"\.\w{2,5}", ending) and re.search("[a-z]", ending, re.I) and not safety.can_run(ending) and explorer.shows_endings()
+            return safety.Ask(f"Open “{item.name}” in “{win.title}”, {UNSURE}", "" if plainly else "run", also="run")
+        return next((ask for f in files if (ask := safety.check_file(f))), None)
 
     def _by_context(self, button: Element, obs: Observation, win: win32.Window, ask: safety.Ask | None) -> safety.Ask | None:
         """What a button does, if its own name doesn't tell: by what it did before and what is around it. However it is pressed."""
@@ -600,10 +623,11 @@ class Executor:
             return ask
         if kind := self.known_final(win, button.name):
             return safety.Ask(f"Click “{button.name}” in “{win.title}”", kind)
-        around = [*obs.elements, *self.inspector.inside(win.hwnd)] if safety.vague(button.name) else obs.elements  # with the plain text
+        around = [*obs.elements, *(self.inspector.inside(win.hwnd) or [])] if safety.vague(button.name) else obs.elements  # with the plain text
         ask = safety.check_around(button, around, win) or ask
         if not (ask and ask.kind) and button.kind in ("button", "splitbutton") and self.inspector.cheap(win.hwnd) and self.wonders(win, button.name):
-            self.words = {e.name for e in self.inspector.inside(win.hwnd) if e.name}
+            there = self.inspector.inside(win.hwnd)
+            self.words = None if there is None else {e.name for e in there if e.name}
         return ask
 
     def _untold(self, expected: Element | None, obs: Observation, chain: list[Element] | None, x: int, y: int) -> bool:
@@ -740,9 +764,9 @@ class Executor:
         ours = self._ours_at(x, y)  # again, because waiting for approval takes time
         with self.takeover.injecting(), win32.click_through(ours):
             self._travel(x, y)
-            time.sleep(0.015 if self.glide or ours else 0.004)
-            # The pointer took a moment to get there, and a page can shift meanwhile.
-            there = self._moved(expected, obs, self.inspector.at(x, y), x, y) if self.glide and expected and expected.name in [e.name for e in chain or []] else None
+            time.sleep(0.015)
+            # A page can shift at the last moment.
+            there = self._moved(expected, obs, self.inspector.at(x, y), x, y) if expected and expected.name in [e.name for e in chain or []] else None
             if not there:
                 self._press_there(x, y, which, count, mods, win, expected, bool(ours))
         if there:  # after the mouse has been handed back, because it can come to a pause for the person
@@ -913,6 +937,9 @@ class Executor:
         area = self._around(spots, obs)
         before = capture.pixels(area)
         paper, line = is_paper(win), [(x - area[0], y - area[1]) for x, y in along(spots)]
+        if paper and obs.paper and not self._on(obs.paper.rect, spots[0], 12) and any(self._on(obs.paper.rect, p) for p in spots):  # 12: its handles are just outside
+            l, t, r, b = obs.paper.rect
+            raise ActionFailed(f"the line begins beside the picture, which goes from {self.said_at(l, t, obs)} to {self.said_at(r, b, obs)}, so nothing was drawn. Begin on the picture")
         for slowly in (False, True):  # a busy PC can miss a quick stroke altogether
             self._ink(spots, max(rest, 0.03) if slowly else rest, slowly, a)
             until = time.monotonic() + (0.8 if slowly else 0.4)
@@ -925,13 +952,23 @@ class Executor:
             raise ActionFailed("something was drawn there, but it doesn't follow your line, so the chosen tool draws shapes from corner to corner"
                                f"{self._chosen(obs)}. Undo it with ctrl+z once, then click a pencil or brush for lines, or drag with x, y, to_x and to_y for a shape")
         if seen >= 0.05:
-            return "drew a line"
+            until = time.monotonic() + 0.6
+            while seen < 0.9 and time.monotonic() < until:  # the rest of it may still be on its way
+                time.sleep(0.03)
+                seen = share_marked(before, now := capture.pixels(area), spots, area[:2])
+            tone = ink.tone(before, now, line)
+            return f"drew a line in {tone}" if seen >= 0.9 else (
+                f"drew a line in {tone}, but only about {seen * 100:.0f}% of its way looks different now. Unless the rest had that colour before, it broke off or missed the picture")
         if paper and ink.is_closed(spots) and (shape := self._as_shape(a, spots, area, before, obs, win)):
             return shape
         if paper and self._doubt("ink"):
             raise ActionFailed(f"that line left no mark on the picture. {self._blank(spots[0], obs, win)} A pencil or brush draws along points; with a "
                                "shape tool, drag from one corner to the opposite one with x, y, to_x and to_y instead of points")
         return "moved along the line with the button held, but nothing on the screen changed there"
+
+    @staticmethod
+    def _on(rect: tuple, spot: tuple[int, int], near: int = 0) -> bool:
+        return rect[0] - near <= spot[0] < rect[2] + near and rect[1] - near <= spot[1] < rect[3] + near
 
     # -- shapes and what stands in the way of them
 
@@ -1190,15 +1227,47 @@ class Executor:
         if a.get("keep") is True:
             return self._keep_scrolling(1 if amount > 0 else -1, a, obs)
         self._reach(obs.window.hwnd)
+        spot = self._wheel_at(a, obs)
         with self.takeover.injecting(), win32.click_through(self.overlays):
-            if isinstance(a.get("id"), int) or "x" in a:
-                win32.move(*self._point(a, obs))
+            if spot:
+                win32.move(*spot)
             win32.wheel(-amount, bool(a.get("sideways")))
             time.sleep(0.02)
         if win32.is_browser(obs.window.hwnd) and not a.get("quick"):
             self.check()
             self.inspector.after_scroll(obs.window.hwnd)
         return f"scrolled {'down' if amount > 0 else 'up'}"
+
+    def _wheel_at(self, a: dict, obs: Observation) -> tuple[int, int] | None:
+        """The wheel turns whatever is under the pointer. Without a place, that has to be the window in front, wherever the pointer
+        was left. None if it is there already, or in a list or menu that belongs to it."""
+        if isinstance(a.get("id"), int) or "x" in a:
+            return self._point(a, obs)
+        hwnd = self._front(obs).hwnd
+        with win32.click_through(self.overlays):
+            over = win32.window_at(*win32.cursor())
+            if over == hwnd or over and win32.pid_of(over) == win32.pid_of(hwnd) and not win32.describe(over).title:
+                return None
+            spot = self.scroll_spot(hwnd)
+            if spot and win32.window_at(*spot) != hwnd:
+                raise ActionFailed("another window covers the middle of this one, so it was not scrolled. Move that away first, or give x and y of a place that is free")
+        return spot
+
+    def scroll_spot(self, hwnd: int) -> tuple[int, int] | None:
+        """Where the pointer must go for the wheel to move the main content. None if it's fine where it is."""
+        x, y = win32.cursor()
+        if win32.window_at(x, y) == hwnd:
+            under = self.inspector.glance(x, y)
+            if under and under[0].kind in CONTENT:
+                return None
+        left, top, right, bottom = win32.window_rect(hwnd)
+        focused = (self.inspector.focused() or [None])[0]
+        if focused and focused.kind in ("document", "edit") and focused.rect[3] - focused.rect[1] > 100:
+            x, y = focused.center
+            if left < x < right and top < y < bottom and win32.window_at(x, y) == hwnd:
+                return x, y
+        l, t, r, b = win32.monitor_of(hwnd).box
+        return (max(left, l) + min(right, r)) // 2, (max(top, t) + min(bottom, b)) // 2
 
     def _do_zoom(self, a, obs) -> str:
         """Ctrl and the wheel, which is how pictures, maps, pages and documents zoom around the pointer."""
@@ -1245,7 +1314,7 @@ class Executor:
         at = self.inspector.scrolling(hwnd)
         if at is None or not 0 <= at < 97:
             return  # nothing to scroll, or it is at the end already
-        end, spot = time.monotonic() + THROUGH + 4 * self.glide, at
+        end, spot = time.monotonic() + THROUGH + 4 * self.watched, at
         pace = max(2.0, (100 - at) / 20)
         try:
             while time.monotonic() < end:
@@ -1258,7 +1327,7 @@ class Executor:
                 spot += pace
                 if self.inspector.scrolling(hwnd, min(100.0, spot)) is None or win32.foreground() != hwnd:
                     break
-                time.sleep(0.05 + 0.3 * self.glide)
+                time.sleep(0.05 + 0.3 * self.watched)
         finally:
             if win32.foreground() == hwnd:
                 self.inspector.scrolling(hwnd, at)
@@ -1276,13 +1345,13 @@ class Executor:
 
     def _keep_scrolling(self, way: int, a: dict, obs: Observation) -> str:
         """Slowly on, for somebody who is reading, until they say something, take the mouse or it ends."""
-        hwnd, before, n = self._front(obs).hwnd, None, 0
+        hwnd, before, n, spot = self._front(obs).hwnd, None, 0, self._wheel_at(a, obs)
         end = time.monotonic() + 120
         while time.monotonic() < end:
             self.check()
             with self.takeover.injecting(), win32.click_through(self.overlays):
-                if not n and (isinstance(a.get("id"), int) or "x" in a):
-                    win32.move(*self._point(a, obs))
+                if not n and spot:
+                    win32.move(*spot)
                 win32.wheel(-way)
             n += 1
             pause = time.monotonic() + 0.4
@@ -1350,6 +1419,24 @@ class Executor:
             self.captures |= {n.strip().lower(): saved for n in (name, Path(saved).stem, Path(saved).name) if n.strip()}
         return f"saved {saved}{what}. It is on the clipboard too, so ctrl+v puts it in a message, document or folder"
 
+    def _alone(self, obs) -> tuple[int, int, int, int]:
+        """The box of the front window, once nothing of another program lies over it: the picture of a window is often sent to somebody."""
+        hwnd, (ox, oy), (sw, sh) = obs.window.hwnd, obs.origin, obs.size
+        box = uia.within(win32.frame(hwnd), (ox, oy, ox + sw, oy + sh))  # without the invisible border, through which one sees what is behind
+        for notice in win32.notifications():
+            if uia.overlaps(box, win32.window_rect(notice)):
+                l, t, r, b = uia.within(box, win32.window_rect(notice))
+                self._make_way([((l + r) // 2, (t + b) // 2)], obs, drawn=True)
+        for w in win32.list_windows(titled_only=False):  # from front to back
+            if w.hwnd == hwnd:
+                break
+            if w.title and w.pid != obs.window.pid and uia.overlaps(box, over := win32.frame(w.hwnd)):
+                l, t, r, b = uia.within(box, over)
+                with win32.click_through(self.overlays):
+                    if win32.window_at((l + r) // 2, (t + b) // 2) == w.hwnd:  # not one that is only a see-through layer
+                        raise ActionFailed(f"“{w.title[:80]}” lies over that window and would be in the picture. Move or minimise it first, or switch to the window")
+        return box
+
     def _do_capture(self, a, obs) -> str:
         words = " ".join(str(a.get("of") or "").split())
         if by_words({**a, "do": "capture"}):
@@ -1360,7 +1447,7 @@ class Executor:
             self._point(a, obs)  # says so if it isn't there
             box = obs.by_id[a["id"]].rect
         elif a.get("of") == "window":
-            box = win32.window_rect(obs.window.hwnd)
+            box = self._alone(obs)
         elif area is None:
             box = (ox, oy, ox + sw, oy + sh)
         elif isinstance(area, list) and len(area) == 4 and all(type(v) in (int, float) for v in area):
@@ -1503,11 +1590,14 @@ class Executor:
                 and not self._choosing(win, focused) and self._doubt("typing"):
             raise ActionFailed("no text box has the cursor, so the text would be lost. Click in the right box, then type")
         if a.get("again") is not True and not self.midway:  # only now is it certain that this is the right box
-            self._not_twice(win, text, focused)
+            if self._not_twice(win, text, focused):
+                win32.press("ctrl+end")  # where typing it would have left the cursor, or the next words would replace it all
+                return "the box already holds exactly this text, so nothing had to be typed. That part is done"
         shell = safety.is_shell(win)
         commands = shell or safety.takes_commands(win, focused)
         before = self._line[1] if commands and self._line[0] == win.hwnd else ""
-        if self._ask(safety.check_type(text, win, focused, before) or (self._chat(obs, win, focused) or safety.check_form(self._box[1], obs.elements, win) if "\n" in text else None)):
+        if self._ask(safety.check_type(text, win, focused, before) or (self._chat(obs, win, focused) or safety.check_form(self._box[1], obs.elements, win)
+                                                                       or self._connects(obs, win, focused) if "\n" in text else None)):
             self._front(obs)
         self._line = (win.hwnd, (before + text).split("\n")[-1]) if commands else (0, "")
         written = len(text)
@@ -1532,7 +1622,8 @@ class Executor:
         elif browser and focused and is_name_box(focused[0]):
             win32.press("ctrl+a")  # a second click in it adds to what is there
             self._heading = text
-        box = 0 if "\t" in text else win32.text_box()  # there, a tab may have to move to the next field
+        box = win32.text_box()  # always asked, because that also waits until the program has taken the click or key just before
+        box = 0 if "\t" in text else box  # there, a tab may have to move to the next field
         for i in range(0, len(text), 24):
             self.check()
             if win32.foreground() != obs.window.hwnd:
@@ -1572,8 +1663,9 @@ class Executor:
             time.sleep(0.03)
         return ""
 
-    def _not_twice(self, win: win32.Window, text: str, focused: list[Element] | None) -> None:
+    def _not_twice(self, win: win32.Window, text: str, focused: list[Element] | None) -> bool:
         """A model that overlooks what it has just typed would type it again. That a box holds exactly this text is said each time.
+        True if all of it was to be replaced by the same: then it is as they want it, and the steps after it, such as saving, go on.
         That the words are somewhere in it is said once, and only if they were typed just before: they may be wanted twice."""
         last, self.opened.last_typed = self.opened.last_typed, (0, "")
         words, box = _one_line(text), focused[0] if focused else None
@@ -1584,13 +1676,16 @@ class Executor:
             return _exactly(held) == _exactly(text) or put and _one_line(held) == words
         if box and len(words) > 1 and box.kind in ("edit", "document") and not box.password and words != box.name and not safety.is_shell(win) \
                 and there(box) and (now := self.inspector.focused()) and there(now[0]):
+            if self._all_picked:
+                return True
             raise ActionFailed("nothing was typed, because the box already holds exactly this text. That part is done, so go on with what is left. "
                                'Only if the user wants it there twice, type it with "again":true')
         if last != (win.hwnd, text) or len(words) < 2 or not focused or focused[0].password:
-            return
+            return False
         if words in " ".join((focused[0].text or focused[0].value or "").split()):
             raise ActionFailed(f"nothing was typed, because {words[:60]!r} is already there: you typed it just before. Look again, and go on "
                                "with what is left. Only if the user wants it there twice, do it again")
+        return False
 
     def _spare_old_text(self, win: win32.Window) -> None:
         """Notepad and others come back with what the person wrote last time. Something new must not land in the middle of that.
@@ -1652,20 +1747,29 @@ class Executor:
                 time.sleep(0.02)
         matters = keys.split("+")[-1] in ("enter", "space")
         enters = keys in ("ctrl+v", "shift+insert") or len(keys.split("+")[-1]) == 1 and not {"ctrl", "alt", "win"} & set(keys.split("+"))
-        focused = self.inspector.focused() if matters or enters else None
+        pastes = keys in ("ctrl+v", "ctrl+shift+v", "shift+insert")
+        focused = self.inspector.focused() if matters or enters or pastes else None
         safety.check_entry(keys, focused)
+        commands = (matters or pastes) and safety.takes_commands(win, focused)
+        pasted = self._pasted(win, focused) if pastes and commands else ""
         focused = focused if matters else None
         if matters and focused:
             if focused[0].kind in PRESSABLE:
                 safety.leave_to_them(focused[0].name, obs.elements)
             elif focused[0].password:
                 safety.leave_to_them("Save", obs.elements)
-        ask = safety.check_key(a["keys"], win, focused, self._line[1] if self._line[0] == win.hwnd else "")
+        line = self._line[1] if self._line[0] == win.hwnd else ""
+        if commands and matters and self._recalled == win.hwnd:
+            line = self._brought_back(win, focused) or line
+        ask = safety.check_key(a["keys"], win, focused, line)
+        if "\n" in pasted and (runs := safety.check_type(pasted, win, None, line)) and runs.kind in ("run", "power"):
+            ask = runs  # a line break in it is as good as Enter
         if keys == "enter" and not (ask and ask.kind):
             ask = self._starts(win, focused) or ask
         if matters and not ask:
             ask = self._answering(obs, win, focused) or (self._chat(obs, win, focused) if keys.endswith("enter") else None) \
-                or (safety.check_form(focused[0] if focused else self._box[1] if self._box[0] == win.hwnd else None, obs.elements, win) if keys == "enter" else None)
+                or (safety.check_form(focused[0] if focused else self._box[1] if self._box[0] == win.hwnd else None, obs.elements, win) if keys == "enter" else None) \
+                or (self._connects(obs, win, focused) if keys == "enter" else None)
         if matters and focused and focused[0].kind in PRESSABLE and focused[0].name and not (ask and ask.kind):
             ask = self._by_context(focused[0], obs, win, ask)  # the same button, only pressed with a key
         if keys.endswith("tab"):
@@ -1673,8 +1777,11 @@ class Executor:
         if self._ask(ask):
             self._front(obs)
             repeat = 1  # one approval covers one press
+        if pasted:
+            self._line = win.hwnd, (line + pasted).split("\n")[-1]
         if keys in ("enter", "esc", "ctrl+c", "up", "down"):
             self._line = (0, "")
+            self._recalled = win.hwnd if keys in ("up", "down") else 0
         elif keys == "backspace":
             self._line = (self._line[0], self._line[1][:-repeat])
         for n in range(repeat):
@@ -1758,6 +1865,24 @@ class Executor:
         if box and safety.is_chat_box(box, obs.elements):
             return safety.Ask(f"Press Enter in “{win.title}”, which may send a message", "send")
         return None
+
+    def _brought_back(self, win: win32.Window, focused: list[Element] | None) -> str:
+        """The command at the prompt after an arrow key: only the terminal itself knows which one that is."""
+        shown = self.inspector.elements(win.hwnd, win32.window_rect(win.hwnd), False) if win32.is_terminal(win.cls) else focused
+        return next((line for e in shown or [] if e.kind in ("document", "edit") and (line := safety.at_prompt(e.value or e.text))), "")
+
+    def _pasted(self, win: win32.Window, focused: list[Element] | None) -> str:
+        """What pasting would put into a terminal. A page's own Copy button may have put anything there."""
+        text = win32.clipboard_text()
+        if text is None and safety.is_console(win, focused):
+            raise ActionFailed("nothing was pasted, because what is on the clipboard can't be read, and here it could run something. Type the command instead")
+        return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+    def _connects(self, obs: Observation, win: win32.Window, focused: list[Element] | None) -> safety.Ask | None:
+        """Enter in the window where a connection is set up, unless the cursor is on something else there."""
+        if focused and (focused[0].password or focused[0].kind in PRESSABLE) or not safety.REMOTE_TOOL.search(f"{win.process} {win.title}"):
+            return None
+        return safety.check_connect(obs.elements or self.inspector.elements(win.hwnd, win32.window_rect(win.hwnd), False) or [], win)
 
     def _answering(self, obs: Observation, win: win32.Window, focused: list[Element] | None) -> safety.Ask | None:
         """Enter or Space on a question's “Yes” or “OK” counts as clicking it."""

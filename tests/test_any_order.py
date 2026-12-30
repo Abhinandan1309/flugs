@@ -118,7 +118,8 @@ def test_a_day_in_any_order(start, seed):
 def test_a_model_that_keeps_trying_the_same_thing_is_stopped(start, step):
     """Waiting for something by its name was once not counted, so it could go on for 400 steps."""
     desk = start(programs(), lambda messages: act(step, {"do": "look"}))
-    desk.ask("press the button that isn't there")
+    desk.type("press the button that isn't there")
+    desk.finish(60)
     assert len(desk.server.asked) <= 12 and desk.ui.marks.question
 
 

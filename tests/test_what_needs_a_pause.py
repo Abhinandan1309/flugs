@@ -47,7 +47,7 @@ BUTTONS = [
     ("Book now", BROWSER, PAUSE), ("Merge pull request", BROWSER, GO), ("Confirm merge", BROWSER, PAUSE), ("Deploy", BROWSER, PAUSE), ("Latest deployments", BROWSER, GO), ("Merge & Center", SHEET, GO), ("Uninstall or change a program", FILES, GO),
     ("Proceed to site (unsafe)", WARNING, REFUSE), ("Continue to this unsafe site", WARNING, REFUSE),
     ("Change password", BROWSER, REFUSE), ("Update password", BROWSER, REFUSE),
-    ("Get rid of it", PLAIN, GO), ("Fire it off", MAIL, GO), ("Settle up", BROWSER, GO), ("Wipe this device", PLAIN, PAUSE),
+    ("Yes, I want to delete this", BROWSER, PAUSE), ("Yes, keep my trial running", BROWSER, GO), ("Get rid of it", PLAIN, GO), ("Fire it off", MAIL, GO), ("Settle up", BROWSER, GO), ("Wipe this device", PLAIN, PAUSE),
 ]
 
 # a button that says little, under this question, in a box of its own or in a page
@@ -55,6 +55,7 @@ QUESTIONS = [
     ("OK", "Permanently delete 3 files?", True, PAUSE), ("Yes", "Are you sure you want to delete “Budget”? This can't be undone.", False, PAUSE), ("Yes", "Report.docx already exists. Do you want to replace it?", True, PAUSE),
     ("Continue", "Pay 4,200 to Acme Ltd?", True, PAUSE), ("Yes", "Send this message without a subject?", True, PAUSE), ("Continue", "You are about to buy 2 licences. Purchase now?", True, PAUSE),
     ("OK", "The file was saved.", True, GO), ("Next", "Choose a folder", True, GO), ("Yes", "Do you want to see the new features?", True, GO), ("Cancel", "Permanently delete 3 files?", True, GO),
+    ("Yes", "Remove this account? All its data goes with it.", True, PAUSE), ("Yes, remove", "Remove Ben Miller from the team?", True, PAUSE), ("OK", "Links were removed from the draft.", True, GO),
     ("OK", "Install this program for all users?", True, PAUSE), ("Yes", "Do you accept the licence terms?", True, PAUSE),
 ]
 

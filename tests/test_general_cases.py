@@ -16,6 +16,7 @@ WIN = win32.Window(1, "Tickets", "Chrome_WidgetWin_1", 1, "msedge.exe")
 
 class Free:
     injecting = staticmethod(contextlib.nullcontext)
+    pulled_away = staticmethod(lambda: False)
 
 
 @pytest.fixture
@@ -101,3 +102,68 @@ def test_a_page_that_never_comes_to_an_end_is_waited_for_once(monkeypatch):
     inspector.elements(7, (0, 0, 800, 600), True)
     begun = time.monotonic()
     assert inspector.elements(7, (0, 0, 800, 600), True) == [] and asked[-1] and time.monotonic() - begun < 1
+
+
+@pytest.fixture
+def one_reader(monkeypatch):
+    """Several threads share one reader, and the program it reads is slow."""
+    import threading
+    at = {"window": win32.Window(5, "Costs - Excel", "XLMAIN", 1, "excel.exe"), "wait": 0.4, "reads": 0}
+    for name, value in {"describe": lambda h: at["window"], "list_windows": lambda **k: at.get("windows", []), "notifications": lambda: [], "foreground": lambda: 5,
+                        "is_browser": lambda h: at["window"].process == "msedge.exe", "window_rect": lambda h: (0, 0, 80, 60), "repaint": lambda h: None, "parts": lambda h: [h]}.items():
+        monkeypatch.setattr(win32, name, value)
+
+    class Session:
+        def elements(self, hwnd, tries=1, sheet=False):
+            at["reads"] += 1
+            time.sleep(at["wait"])
+            return [uia.Element(0, "document", "Orders", (0, 0, 80, 60))]
+
+        def at(self, x, y):
+            return []
+    monkeypatch.setattr(uia, "_Session", Session)
+    monkeypatch.setattr(uia, "STARTING", 0.6)
+    inspector = uia.Inspector()
+    inspector.drawn = False
+    inspector._call("at", 1, 1, timeout=1)
+
+    def both(first, second):
+        thread = threading.Thread(target=first)
+        thread.start()
+        time.sleep(0.1)
+        try:
+            return second()
+        finally:
+            thread.join()
+    return inspector, at, both
+
+
+def test_waiting_for_another_question_is_not_the_programs_fault(one_reader):
+    """The job's own look came to nothing while the early one was still going, and the model read that the program is frozen."""
+    inspector, at, both = one_reader
+    look = lambda frame=None: (len(inspector.elements(5, (0, 0, 80, 60), False, frame)), inspector.busy)  # noqa: E731
+    assert both(look, look) == (1, False) and at["reads"] == 2
+    pool, at["wait"] = inspector._pool, 0.8
+    assert both(lambda: inspector._call("elements", 5, timeout=2), lambda: inspector.glance(1, 1)) is None and inspector._pool is pool  # it gives up, and leaves the reader alone
+
+
+def test_a_second_look_at_the_same_picture_shares_the_answer(one_reader):
+    from PIL import Image
+    inspector, at, both = one_reader
+    at["window"] = win32.Window(5, "Orders - Shop - Microsoft Edge", "Chrome_WidgetWin_1", 1, "msedge.exe")
+    look = lambda colour="white": len(inspector.elements(5, (0, 0, 80, 60), False, Image.new("RGB", (80, 60), colour)))  # noqa: E731
+    assert both(look, look) == 1 and at["reads"] == 1 and not inspector._stuck and not inspector._reading
+    assert both(look, lambda: look("red")) == 1 and at["reads"] == 3  # it looks different now, so it is read afresh
+
+
+def test_a_question_goes_on_when_the_one_before_it_ran_out_of_time(one_reader):
+    inspector, at, both = one_reader
+    assert both(lambda: inspector._call("elements", 5, timeout=0.2), lambda: inspector._call("at", 1, 1, timeout=1)) == []
+
+
+def test_the_taskbar_is_no_pop_up_of_a_folder(one_reader):
+    inspector, at, _ = one_reader
+    at["wait"], at["window"] = 0, win32.Window(5, "Reports", "CabinetWClass", 1, "explorer.exe")
+    at["windows"] = [win32.Window(3, "", "Shell_TrayWnd", 1, "explorer.exe"), win32.Window(4, "", "#32768", 1, "explorer.exe")]
+    inspector.elements(5, (0, 0, 80, 60), False)
+    assert at["reads"] == 2  # the window and its menu

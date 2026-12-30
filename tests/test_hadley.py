@@ -1,4 +1,5 @@
 """Hadley: what she says, how she is cut short, and who speaks when she can't."""
+import contextlib
 import threading
 import time
 import types
@@ -109,7 +110,7 @@ def test_a_model_that_gives_nothing_ends_all_the_same(her):
 
 class Fake:
     def __init__(self, does):
-        self.failed, self.usable, self.does, self.said = 0, True, does, []
+        self.failed, self.usable, self.why_not, self.does, self.said, self.breaks = 0, True, "", does, [], 0
 
     def load(self): ...
 
@@ -199,12 +200,53 @@ def test_an_echo_is_known_even_when_words_run_together(said, heard, own):
 
 
 def test_she_holds_on_and_goes_on_where_she_was(her):
-    h, held = her([LOUD] * 20), threading.Event()
-    threading.Timer(0.02, held.set).start(), threading.Timer(0.25, held.clear).start()
-    assert h.say("A long story.", lambda: False, held.is_set)
+    h = her([LOUD] * 20)
+    looks = iter(range(10 ** 6))  # goes by what has been played, not by the clock, which a busy PC puts out of step
+
+    def held():
+        return any(np.abs(x).max() > 0.01 for x in Speaker.kept) and next(looks) < 60
+    assert h.say("A long story.", lambda: False, held)
     sound = np.concatenate(Speaker.kept)
     heard = np.flatnonzero(np.abs(sound) > 0.01)
     assert len(heard) == 20 * 2400 and heard[-1] - heard[0] > 25 * 2400  # all of it, with a break
+
+
+def test_on_a_slow_pc_she_rests_once_and_gets_more_ready_next_time(her):
+    h = her([LOUD] * 20)
+    begins = h.ahead
+    parts = h._tts.stream
+
+    @contextlib.contextmanager
+    def slowly(*a, **k):
+        with parts(*a, **k) as whole:
+            yield (time.sleep(0.6 if i == 8 else 0) or p for i, p in enumerate(whole))
+    h._tts.stream = slowly
+    assert h.say("Twenty.", lambda: False)
+    heard = np.flatnonzero(np.abs(np.concatenate(Speaker.kept)) > 0.01)
+    assert len(heard) == 20 * 2400  # nothing lost
+    assert h.breaks == (np.diff(heard) > 240).sum() <= 1 and (not h.breaks or h.ahead == 2 * begins)
+    h.ahead, h.gaps = 1.1, 0
+    h._tts.stream = parts
+    assert h.say("Twenty.", lambda: False) and 0.3 <= h.ahead < 1.1  # and less again once it goes well
+
+
+def test_she_begins_at_once_when_she_is_made_quickly_and_later_when_not():
+    h = hadley.Hadley()
+    second = h._rate
+    assert h._enough(second // 2, second // 4, 0.05, 200) == h.ahead  # five times as fast as speech
+    assert h._enough(second // 2, second // 4, 0.5, 200) == hadley.MOST  # half as fast, but nobody waits longer than that
+
+
+def test_a_noisy_room_makes_her_wait_only_once_in_an_answer():
+    t = speak.Talker()
+    speaking(t, 5.0)
+    t.sound()
+    assert t.held
+    t.nothing(), t.sound(), t.sound()
+    assert not t.held
+    cut = t._cut
+    t.hush()  # words still silence her
+    assert t._cut > cut
 
 
 def speaking(t, seconds=0.0):
@@ -300,3 +342,103 @@ def test_a_sound_card_that_never_ends_does_not_hold_her_forever(her, monkeypatch
     began = time.monotonic()
     her([LOUD]).say("Hello.", lambda: False)
     assert time.monotonic() - began < 2
+
+
+def test_they_are_told_once_why_another_voice_answers(monkeypatch):
+    from flugs import overheard
+    t, windows = talker(lambda over: True)
+    told, sound = [], [""]
+    t.tell = lambda kind, text: told.append((kind, text))
+    monkeypatch.setattr(overheard, "silent", lambda: sound[0])
+
+    def say(times=1):
+        for _ in range(times):
+            before = len(t._said)
+            REAL(t, "One.")
+            assert until(lambda: len(t._said) > before and t._said[-1][1])
+    say()
+    assert not told
+    for free in (512, 498):  # the number changes all the time, and isn't news
+        t.hadley.usable, t.hadley.why_not = False, f"this PC is short of memory ({free} MB free, and she needs 600)"
+        say()
+    assert windows == ["One."] * 2 and [k for k, _ in told] == ["trace"] and "not Hadley, because this PC is short of memory (512" in told[0][1]
+    t.hadley.usable, t.hadley.why_not = True, ""
+    sound[0] = "turned down"
+    say(2)
+    assert told[1:] == [("beside", "I'm answering aloud, but the sound of this PC is turned down.")] and len(windows) == 2
+    sound[0] = ""
+    say()
+    sound[0] = "muted"
+    say()
+    assert len(told) == 3 and "muted" in told[-1][1]
+
+
+def test_an_answer_is_said_even_if_telling_fails(monkeypatch):
+    from flugs import overheard
+    t, _ = talker(lambda over: True)
+    monkeypatch.setattr(overheard, "silent", lambda: 1 / 0)
+    REAL(t, "One.")
+    assert until(lambda: t.hadley.said == ["One."])
+
+
+def test_she_says_what_keeps_her(monkeypatch, tmp_path):
+    h = hadley.Hadley()
+    monkeypatch.setattr(hadley, "HOME", tmp_path)
+    assert "files" in h.why_not
+    (tmp_path / "model").mkdir(), (tmp_path / "model" / "model.q8.gguf").write_bytes(b"x")
+    monkeypatch.setattr(hadley, "free_mb", lambda: 550.0)
+    assert "550 MB free" in h.why_not
+    monkeypatch.setattr(hadley, "free_mb", lambda: 700.0)
+    assert h.usable == (not h.why_not)
+    h.failed = 2
+    assert "errors.txt" in h.why_not
+
+
+def test_the_quiet_after_her_last_word_is_no_break(her):
+    h = her([LOUD] * 4 + [STILL] * 6, wait=0.03)  # the card plays faster than this is made
+    h.ahead = 0.1
+    assert h.say("Done.", lambda: False)
+    sound = np.concatenate(Speaker.kept)
+    assert h.gaps == h.breaks == (np.diff(np.flatnonzero(np.abs(sound) > 0.01)) > 240).sum()
+
+
+def test_a_card_that_runs_dry_is_given_more_in_advance(her, monkeypatch):
+    late, asked = [True], []
+    begin, run = Speaker.__init__, Speaker._run
+    monkeypatch.setattr(Speaker, "__init__", lambda self, **k: (asked.append(k["latency"]), begin(self, **k))[1])
+
+    def dry(self):
+        play = self.play
+        self.play = lambda out, n, at, _: play(out, n, at, types.SimpleNamespace(output_underflow=late[0]))
+        run(self)
+    monkeypatch.setattr(Speaker, "_run", dry)
+    h = her([LOUD] * 5)
+    for _ in range(4):
+        h.say("Hello.", lambda: False)
+    assert asked == [0.1, 0.2, 0.4, 0.4] and h.breaks == 4 and not h.gaps
+    late[0] = False
+    for _ in range(9):
+        h.say("Hello.", lambda: False)
+    assert asked[-1] == 0.1
+
+
+def test_loudspeakers_that_went_away_are_no_fault_of_hers(her, monkeypatch):
+    from flugs import mic, overheard
+    monkeypatch.setattr(overheard, "loudspeakers", lambda: "one")
+    there, windows, renewed = [False], [], []
+    start = Speaker.start
+    monkeypatch.setattr(Speaker, "start", lambda self: start(self) if there[0] else broken(None))
+    t = speak.Talker()
+    t.by, t.hadley, t._account = "hadley", her([LOUD] * 3), lambda: None
+    t._with_windows = lambda text, cut: windows.append(text)
+    t.renew = lambda: bool(renewed.append(1))
+    monkeypatch.setattr(type(t.hadley), "why_not", property(lambda self: "failed" if self.failed > 1 else ""))
+    for _ in range(3):
+        assert not t._with_hadley("One.", t._cut)
+    assert len(renewed) == 1 and not t.hadley.failed  # asked once, not at every answer
+    t._asked, t.renew = -60.0, lambda: there.__setitem__(0, True) or True
+    assert t._with_hadley("Two.", t._cut)  # she says that very answer herself
+    monkeypatch.setattr(overheard, "loudspeakers", lambda: "earphones")
+    t.renew = lambda: renewed.append("plugged in") or setattr(mic, "lists", mic.lists + 1) or True
+    monkeypatch.setattr(mic, "lists", mic.lists)
+    assert t._with_hadley("Three.", t._cut) and t._with_hadley("Four.", t._cut) and renewed.count("plugged in") == 1

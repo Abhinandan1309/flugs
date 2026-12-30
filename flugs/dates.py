@@ -47,7 +47,7 @@ def keys(text: str, elements, focused) -> tuple[int, str] | None:
 
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-MONTH = "(" + "|".join(MONTHS) + r")[a-z]{0,6}"
+MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 NAMED = re.compile(rf"\b(?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?: of)? {MONTH}\b|\b{MONTH}\.? (?P<e>\d{{1,2}})(?:st|nd|rd|th)?\b", re.I)
 NEAR = re.compile(r"\b(day after tomorrow|tomorrow|today|tonight)\b", re.I)
 

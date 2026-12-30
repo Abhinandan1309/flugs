@@ -168,7 +168,7 @@ def test_with_allow_once_switched_on_only_a_click_allows_it(start):
 
 @pytest.mark.parametrize("action, log", [
     ({"do": "drag", "id": 1, "to_id": 3}, [("move", "350,200"), ("click", "Text"), ("move", "680,180")]), ({"do": "move", "id": 3}, [("move", "680,180")]),
-    ({"do": "click", "id": 3, "button": "right"}, [("move", "680,180"), ("right click", "Save")]), ({"do": "scroll", "amount": -4}, [("scroll", "-4")]),
+    ({"do": "click", "id": 3, "button": "right"}, [("move", "680,180"), ("right click", "Save")]), ({"do": "scroll", "amount": -4}, [("move", "500,380"), ("scroll", "-4")]),  # the pointer lay below the window
     ({"do": "place", "where": "left", "window": 1}, [("place", "left")]), ({"do": "close", "window": 1}, [("close", "Zorblat - Notes")])], ids=lambda x: x["do"] if isinstance(x, dict) else "")
 def test_the_other_ways_to_touch_the_pc_reach_it(start, action, log):
     desk = start(library(), [act(action, LOOK), act(DONE)], pointer_speed="instant")
@@ -193,6 +193,25 @@ def test_the_mouse_pauses_it_and_escape_twice_stops_it(start):
     desk.agent.takeover._real_key(0x1B), desk.agent.takeover._real_key(0x1B)
     desk.finish()
     assert "Stopped." in desk.told("info")
+
+
+def test_while_it_is_paused_it_still_listens_and_shows_it(start, monkeypatch):
+    """The bar went on saying “Paused” while they spoke, as if nobody was listening."""
+    desk = start(library(), lambda messages: act({"do": "wait", "seconds": 0.1}, LOOK))
+    desk.type("wait until I say stop")
+    desk.until(lambda: len(desk.server.asked) > 1 and desk.agent.takeover.active)
+    desk.rest(0.45)
+    desk.pc.person_moves()
+    desk.until(lambda: desk.agent.state == PAUSED)
+    monkeypatch.setattr(desk.agent.takeover, "let_go", lambda: 0.0)  # they hold on to the mouse
+    monkeypatch.setattr(type(desk.ui.voice), "on", True)
+    desk.ui._on_voice("hearing", "")
+    desk.ui._on_voice("words", "go on")
+    assert desk.agent.state == PAUSED and desk.ui.status.text() == "go on"
+    desk.ui._on_voice("heard", "go on with it please")
+    desk.until(lambda: desk.agent.state == WORKING)  # who asks for something has handed it back
+    desk.agent.takeover._real_key(0x1B), desk.agent.takeover._real_key(0x1B)
+    desk.finish()
 
 
 # ------------------------------------------------------------ speech
@@ -221,6 +240,7 @@ def test_what_is_said_into_the_microphone_reaches_the_pc(start, monkeypatch):
 
     monkeypatch.setattr(mic, "Microphone", Microphone)
     monkeypatch.setattr(voice, "SpeechDetector", lambda: lambda block: block[0] > 0)
+    monkeypatch.setattr("flugs.overheard.Speakers.follows", lambda *a: 0.0)  # a flat tone goes together with anything this PC happens to play
     desk = start(library(), [act({"do": "open", "target": "Ledger"}, {"do": "click", "on": "New entry"}, LOOK), act(DONE)], memory=["my manager is Quillon"])
     monkeypatch.setattr(voice, "model_ready", lambda: True)
     desk.ui.voice._transcriber = model = Hears()
@@ -239,6 +259,9 @@ def test_what_is_said_into_the_microphone_reaches_the_pc(start, monkeypatch):
     say("Click save")
     desk.until(lambda: any("Click save" in line for _, line in desk.ui.lines))
     desk.finish()
+    desk.ui.stop_btn.click()  # in the moment the work ends it was meant for the work
+    assert desk.ui.voice.on
+    desk.ui._ended -= 2
     desk.ui.stop_btn.click()
     desk.until(lambda: not desk.ui._hearing)
 

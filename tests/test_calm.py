@@ -45,7 +45,7 @@ def test_choices_made_for_speed_alone_are_made_afresh_once(tmp_path):
     file.write_text(json.dumps({"server_url": "http://10.0.0.1/v1", "model": "m", "short_actions": True, "pointer_speed": "fast", "servers": [
         {"server_url": "http://10.0.0.1/v1", "model": "m", "short_actions": True}]}), "utf-8")
     s = Settings.load(file)
-    assert not s.short_actions and s.pointer_speed == "medium" and not s.servers[0]["short_actions"] and s.model == "m"
+    assert not s.short_actions and s.pointer_speed == "fast" and not s.servers[0]["short_actions"] and s.model == "m"
     s.pointer_speed, s.short_actions = "fast", True  # chosen by the person, and by a newer check
     s.save(file)
     again = Settings.load(file)

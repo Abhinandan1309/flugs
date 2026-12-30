@@ -12,10 +12,11 @@ import re
 import sys
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
-from flugs import win32
+from flugs import explorer, win32
 from flugs.agent import Agent
 from flugs.config import Settings
 from flugs.executor import Observation
@@ -410,6 +411,7 @@ def trial(request, page, plan, better=None, harm=None):
                 "click_through": lambda *_: contextlib.nullcontext(), "_send": lambda *_: None, "activate": lambda *_: True,
                 "window_rect": lambda h: (0, 0, 1000, 1000)}.items():
             put(win32, name, fake)
+        put(explorer, "files", lambda hwnd, name: [Path("C:/made-up") / name])
         put(a, "_observe", lambda *_, **__: app.look())
         put(a.watcher, "first_look", lambda since, still=0: None)
         put(a.watcher, "settled", lambda since: True)

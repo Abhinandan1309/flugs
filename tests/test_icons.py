@@ -479,3 +479,35 @@ def test_what_a_click_says_about_a_tool_is_its_name(monkeypatch):
     ask = lambda guess, app="marker.exe": Agent._worth_asking(agent, icon(guess), app)  # noqa: E731
     assert ask("") and ask("Favorite") and not ask("Polygon")  # it only looks like a star; the polygon is known from the program itself
     assert ask("", "mail.exe") and not ask("Send", "mail.exe")  # elsewhere nothing gets slower
+
+
+def test_a_program_that_hangs_has_not_sent_the_message(monkeypatch):
+    """Not being able to read the window was taken for an empty box, so the message counted as sent."""
+    a, looks = agent(), []
+    monkeypatch.setattr("flugs.agent.SENT_WAIT", 0.2)
+    a.inspector.inside = lambda hwnd: looks.append(1) or ([BOX] if len(looks) < 3 else None)
+    assert a._went("Hi Leah", 7, patient=True) is None
+    looks.clear()
+    a.inspector.inside = lambda hwnd: looks.append(1) or ([BOX] if len(looks) != 2 else None)  # it answers again, and the text is still there
+    assert a._went("Hi Leah", 7, patient=True) is False
+
+
+def test_a_window_that_does_not_answer_is_not_an_empty_one(monkeypatch):
+    from flugs import uia
+    i = uia.Inspector()
+    monkeypatch.setattr(i, "_call", lambda *a, **k: None)
+    assert i.inside(7) is None
+
+
+def test_a_page_with_many_small_pictures_is_not_searched_for_toolbars(monkeypatch):
+    from flugs import uia, win32
+    i, searched = uia.Inspector(), []
+    monkeypatch.setattr(win32, "window_rect", lambda h: (0, 0, 1366, 768))
+    monkeypatch.setattr(toolbars, "find", lambda *a: searched.append(1) or [])
+    links = lambda n: [Element(0, "link", f"Story {k}", (100 + k % 5 * 240, 90 + k // 5 * 30, 300 + k % 5 * 240, 110 + k // 5 * 30)) for k in range(n)]  # noqa: E731
+    small = [Element(0, "image", "", (70 + k % 5 * 240, 90 + k // 5 * 30, 90 + k % 5 * 240, 110 + k // 5 * 30)) for k in range(45)]
+    page, blank = Element(0, "document", "News", (0, 80, 1366, 768)), Image.new("RGB", (1366, 768), "white")
+    for names, times in ((100, 0), (15, 1)):  # a tool with more nameless buttons than names is still searched
+        found = [page, *links(names), *small]
+        i._drawn(7, blank, (0, 0, 1366, 768), found, uia.choose(found, (0, 0, 1366, 768), False))
+        assert len(searched) == times

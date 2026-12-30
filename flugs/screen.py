@@ -5,6 +5,7 @@ import base64
 import io
 import threading
 import time
+from collections import deque
 
 import numpy as np
 from PIL import Image
@@ -47,20 +48,21 @@ class Motion:
         self.rate: np.ndarray | None = None
         self.still = 0  # captures since anything that is always moving last moved
         self.stirs = False  # did anything at all move in the newest capture, however small?
+        self.where: np.ndarray | None = None  # how much of each square was news in the newest change. None for all of the screen
 
     def changed(self, small: np.ndarray) -> bool:
         before, self.last = self.last, small
-        self.stirs = False
+        self.stirs, self.where = False, None
         if before is None or before.shape != small.shape:
             self.rate = None
             return True
-        diff = difference(before, small)
-        self.stirs = int(diff.sum()) > 3  # a text cursor is smaller
+        diff = None if np.array_equal(before, small) else difference(before, small)  # most captures are the same, which is quickly told
+        self.stirs = diff is not None and int(diff.sum()) > 3  # a text cursor is smaller
         if self.rate is None:
             h, w = small.shape
             self.rate = np.zeros((h // TILE + 1, w // TILE + 1))
         moving = self.rate >= BUSY
-        if not diff.any():
+        if diff is None or not diff.any():
             self.rate *= 1 - LEARN
             return self._stopped(moving, None)
         ys, xs = np.nonzero(diff)
@@ -71,7 +73,10 @@ class Motion:
                 | busy[:-2, :-2] | busy[:-2, 2:] | busy[2:, :-2] | busy[2:, 2:])
         calm = counts[~busy].sum()
         self.rate = self.rate * (1 - LEARN) + LEARN * (counts > 2)
-        return bool(calm > CHANGED_SHARE * small.size) or self._stopped(moving, counts)
+        if calm > CHANGED_SHARE * small.size:
+            self.where = np.where(busy, 0, counts)
+            return True
+        return self._stopped(moving, counts)
 
     def quiet(self) -> np.ndarray | None:
         """Where nothing has been moving lately, for every pixel of `last`."""
@@ -99,6 +104,7 @@ class Motion:
         self.still += 1
         if self.still <= RESTED:
             return False
+        self.where = np.where(moving, float(self.last.size), 0) if moving.any() else None  # however small it is
         self.still, self.rate[:] = 0, 0
         return True
 
@@ -120,6 +126,7 @@ class ScreenWatcher:
         self.version = 0
         self.small: np.ndarray | None = None  # the newest capture, for noticing small changes
         self._motion: Motion | None = None
+        self._news: deque = deque(maxlen=100)  # the newest versions, and where on the screen each of them differed from the one before
         self.captures = 0
         self.last_change = 0.0
         self.began = 0.0  # when the newest capture was started
@@ -145,30 +152,30 @@ class ScreenWatcher:
     def _run(self, stop: threading.Event) -> None:
         motion, before, failed = Motion(), None, 0
         while not stop.is_set():
-            shown = win32.on_show()
-            with eye.camera() as grabber:  # opened afresh after a failure, because the screens may have changed
-                while not stop.is_set() and shown == win32.on_show():
-                    started = time.monotonic()
-                    try:
+            try:
+                shown = win32.on_show()
+                with eye.camera() as grabber:  # opened afresh after a failure, because the screens may have changed
+                    while not stop.is_set() and shown == win32.on_show():
+                        started = time.monotonic()
                         box = win32.monitor_of(self.follow() or 0).box
                         shot = grabber.grab({"left": box[0], "top": box[1], "width": box[2] - box[0], "height": box[3] - box[1]})
                         if box != before:
                             motion, before = Motion(), box  # another screen is news, however alike it looks
                         moved = motion.changed(shrink(shot.raw, shot.size))
-                    except Exception as exc:  # locked screen, display change
-                        failed += 1
-                        if failed > 1:  # one bad capture happens now and then, and the next is fine
-                            with self._cond:
-                                self.error = f"{type(exc).__name__}: {exc}"
-                                self._cond.notify_all()
-                        stop.wait(0.05 if failed < 4 else 0.5)
-                        break
-                    failed = 0
-                    self.small, self._motion = motion.last, motion
-                    self._keep(shot, box, moved, started, motion.stirs)
-                    stop.wait(max(0.002, 1 / self.fps - (time.monotonic() - started)))
+                        failed = 0
+                        self.small, self._motion = motion.last, motion
+                        self._keep(shot, box, moved, started, motion.stirs, motion.where)
+                        stop.wait(max(0.002, 1 / self.fps - (time.monotonic() - started)))
+            except Exception as exc:  # locked screen, display change. Opening and closing the camera can fail then too, and this thread has to go on
+                failed += 1
+                if failed > 1:  # one bad capture happens now and then, and the next is fine
+                    with self._cond:
+                        self.error = f"{type(exc).__name__}: {exc}"
+                        self._cond.notify_all()
+                stop.wait(0.05 if failed < 4 else 0.5)
 
-    def _keep(self, shot, box: tuple[int, int, int, int], moved: bool, started: float, stirs: bool = False) -> None:
+    def _keep(self, shot, box: tuple[int, int, int, int], moved: bool, started: float, stirs: bool = False,
+              where: np.ndarray | None = None) -> None:
         with self._cond:
             if stirs:
                 now = time.monotonic()
@@ -181,9 +188,27 @@ class ScreenWatcher:
             self.began = started
             if moved:
                 self.version += 1
+                self._news.append((self.version, where))
                 self.last_change = time.monotonic()
             self._shot = shot, box
             self._cond.notify_all()
+
+    def changed_in(self, boxes: list[tuple[int, int, int, int]], version: int) -> bool:
+        """Has anything changed in these parts of the screen since that version of it? What counts as a change is the same as for all of it."""
+        with self._cond:
+            news, (left, top), size = [n for n in self._news if n[0] > version], self.origin, self.size
+        if len(news) < self.version - version:
+            return True  # too long ago to tell
+        side, enough = TILE * 2, CHANGED_SHARE * (size[0] // 2) * (size[1] // 2)
+        for _, where in news:
+            if where is None:
+                return True
+            inside = np.zeros(where.shape, bool)
+            for l, t, r, b in boxes:
+                inside[max(0, t - top) // side:max(0, -(-(b - top) // side)), max(0, l - left) // side:max(0, -(-(r - left) // side))] = True
+            if where[inside].sum() > enough:
+                return True
+        return False
 
     def loading(self, since: float) -> bool:
         """Has something started to move after `since`, such as a loading spinner, and is it still going?
@@ -267,7 +292,7 @@ class ScreenWatcher:
         """The newest picture, and the version of the screen it shows."""
         end = time.monotonic() + timeout
         with self._cond:
-            while self._shot is None and time.monotonic() < end:
+            while (self._shot is None or self.error) and time.monotonic() < end:  # a screen that is just being plugged in is back in a moment
                 self._cond.wait(0.1)
             if self._shot is None or self.error:
                 raise RuntimeError(f"Could not capture the screen ({self.error or 'timed out'})")

@@ -61,3 +61,13 @@ def astray(new: np.ndarray, line: list[tuple[int, int]], reach: int = 14) -> flo
         near[max(0, y - reach):y + reach + 1, max(0, x - reach):x + reach + 1] = True
     count = int(new.sum())
     return float((new & ~near).sum() / count) if count else 0.0
+
+
+def tone(before: np.ndarray, after: np.ndarray, line: list[tuple[int, int]]) -> str:
+    """The colour of what is new along the line, such as #ed1c24. Its soft edges are left out."""
+    near = np.zeros(after.shape[:2], bool)
+    for x, y in line:
+        near[max(0, y - 3):y + 4, max(0, x - 3):x + 4] = True
+    much = np.abs(after.astype(np.int16) - before.astype(np.int16)).max(axis=2) * near
+    b, g, r = (int(v) for v in np.median(after[much >= max(1, 0.8 * much.max())], axis=0)[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"

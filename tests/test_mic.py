@@ -232,6 +232,37 @@ def test_earphones_pulled_out_are_noticed_at_once(monkeypatch):
     p.v.stop()
 
 
+def silent(p, what, seconds=4):
+    """No sound comes any more."""
+    end = voice.time.monotonic() + seconds
+    while not what() and voice.time.monotonic() < end:
+        voice.time.sleep(0.01)
+    return what()
+
+
+def test_what_was_said_counts_though_the_microphone_stops_right_after_it(monkeypatch):
+    p = Plugged(monkeypatch)
+    p.until(lambda: ("listening", "") in p.said)
+    p.talking = True
+    p.until(lambda: ("hearing", "") in p.said), p.play(12)
+    p.talking = False
+    p.play(3)  # they are quiet, but nobody could be sure yet that this was all
+    assert ("heard", "open the door") not in p.said
+    assert silent(p, lambda: ("heard", "open the door") in p.said) and silent(p, lambda: len(p.opens) > 1)
+    assert not any(kind == "lost" for kind, _ in p.said)
+    p.v.stop()
+
+
+def test_a_sentence_cut_off_by_the_microphone_is_not_acted_on_and_they_are_told(monkeypatch):
+    p = Plugged(monkeypatch)
+    p.until(lambda: ("listening", "") in p.said)
+    p.talking = True
+    p.until(lambda: ("hearing", "") in p.said), p.play(60)
+    assert silent(p, lambda: ("lost", "") in p.said) and silent(p, lambda: len(p.opens) > 1)
+    assert not any(kind == "heard" for kind, _ in p.said)
+    p.v.stop()
+
+
 def test_a_muted_microphone_is_mentioned_once(monkeypatch):
     p = Plugged(monkeypatch)
     p.until(lambda: ("listening", "") in p.said)
@@ -368,3 +399,89 @@ def test_cleaning_takes_next_to_no_time():
     for _ in range(100):
         c(block)
     assert (time.perf_counter() - begun) / 100 < 0.004  # of the 32 ms that a block lasts
+
+
+def test_a_muted_microphone_is_mentioned_again_after_mute_and_unmute(monkeypatch):
+    p = Plugged(monkeypatch)
+    p.until(lambda: ("listening", "") in p.said)
+    monkeypatch.setattr(mic.Microphone, "rest", lambda self: None, raising=False)
+    monkeypatch.setattr(mic.Microphone, "wake", lambda self: None, raising=False)
+    p.v._speakers.silenced = True
+    assert p.until(lambda: p.said.count(("silenced", "laptop")) == 1)
+    p.v.muted = True
+    assert p.until(lambda: ("muted", "") in p.said)
+    p.v.muted = False
+    assert p.until(lambda: p.said[-1] == ("silenced", "laptop"))
+    p.v.stop()
+
+
+def test_it_waits_for_a_microphone_that_went_away_while_muted(monkeypatch):
+    p, there = Plugged(monkeypatch), [False]
+    p.until(lambda: ("listening", "") in p.said)
+    real = mic.Microphone.open
+
+    def gone(self):
+        if not there[0]:
+            raise NoMicrophone("gone")
+        real(self)
+    monkeypatch.setattr(mic.Microphone, "rest", lambda self: None, raising=False)
+    monkeypatch.setattr(mic.Microphone, "wake", gone, raising=False)
+    monkeypatch.setattr(mic.Microphone, "open", gone)
+    p.v.muted = True
+    assert p.until(lambda: p.said[-1] == ("muted", ""))
+    p.v.muted = False
+    assert p.until(lambda: p.said[-1] == ("loading", "")) and p.v.on
+    p.v.muted = True  # and Mute works while it looks for one
+    assert p.until(lambda: p.said[-1] == ("muted", ""))
+    p.v.muted, there[0] = False, True
+    assert p.until(lambda: p.said[-1] == ("listening", "")) and p.v.on and "error" not in [k for k, _ in p.said]
+    p.v.stop()
+
+
+def test_a_new_session_waits_until_the_one_before_has_let_go(monkeypatch):
+    using, most = [], []
+
+    class Mic:
+        name = ""
+
+        def __init__(self, *_): ...
+
+        def open(self):
+            using.append(self)
+            most.append(len(using))
+            voice.time.sleep(0.1)
+
+        def close(self):
+            voice.time.sleep(0.05)
+            if self in using:
+                using.remove(self)
+
+        def works(self): ...
+    monkeypatch.setattr(mic, "Microphone", Mic)
+    monkeypatch.setattr(voice, "SpeechDetector", lambda: lambda block: False)
+    said = []
+    v = voice.Voice(lambda kind, text: said.append(kind))
+    v._transcriber = lambda audio: ""
+    for _ in range(3):
+        v.start()
+        voice.time.sleep(0.03)
+        v.stop()
+    v.start()
+    end = voice.time.monotonic() + 5
+    while "listening" not in said and voice.time.monotonic() < end:
+        voice.time.sleep(0.02)
+    assert v.on and "listening" in said and set(most) == {1}
+    v.stop()
+
+
+def test_the_devices_are_listed_again_by_whoever_has_the_microphone(monkeypatch):
+    p = Plugged(monkeypatch)
+    p.until(lambda: ("listening", "") in p.said)
+    p.v._near.usual, done = -30.0, []
+    voice.threading.Thread(target=lambda: done.append(p.v.look_again()), daemon=True).start()
+    assert p.until(lambda: done == [True]) and p.opens == ["laptop"] * 2 and p.v._near.usual == -30.0  # it is the same person, on the same microphone
+    p.v.stop()
+    p.until(lambda: ("off", "") in p.said)
+    calls = []
+    monkeypatch.setitem(sys.modules, "sounddevice", types.SimpleNamespace(_terminate=lambda: calls.append(1), _initialize=lambda: calls.append(2)))
+    assert p.v.look_again() and calls == [1, 2]

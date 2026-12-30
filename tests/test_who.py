@@ -220,3 +220,96 @@ def test_a_hesitant_start_does_not_cost_the_rest_of_the_request(alike):
         sound[a:a + n] += np.sin(np.arange(n) * 0.05) * (0.3 if i == 0 else 0.2)
     kept = near.words(voice.Heard(words, 4.3), sound.astype(np.float32), True)
     assert [w for w, _ in kept] == [w for w, _ in words]
+
+
+class Turns:
+    """Phrases at the microphone, one after the other, by voices that are given."""
+
+    def __init__(self, mine=None):
+        r = np.random.default_rng(1)
+        self.noise, self.now = r, None
+        self.near = voice.Closest(lambda a: self.now if len(a) >= 0.6 * voice.RATE else None, mine)
+
+    def say(self, who_, level=-30.0, quiet=10.0):
+        """How many words of a phrase are taken for the person's, with silence after it."""
+        t = np.arange(int(2.4 * voice.RATE)) / voice.RATE
+        sound = ((0.15 + np.abs(np.sin(2 * np.pi * 1.25 * t))) * self.noise.normal(0, 1, len(t)) * 10 ** (level / 20) * 1.4).astype(np.float32)
+        said, near = voice.Heard([voice.Word((w, 0.05 + 0.4 * i)) for i, w in enumerate("please open the budget for march".split())], 2.4), self.near
+        self.now = who_
+        near.begin()
+        for i in range(0, len(sound) - voice.BLOCK, voice.BLOCK):
+            near.near(sound[i:i + voice.BLOCK], True, True)
+        near.ended(), near.prepare(sound)
+        if got := near.words(said, sound):
+            near.words(said, sound, learn=True)
+        for _ in range(int(quiet * voice.RATE / voice.BLOCK)):
+            near.near(np.zeros(voice.BLOCK, np.float32), False, False)
+        return len(got)
+
+
+ONE, TWO = np.eye(512, dtype=np.float32)[:2]
+
+
+def test_somebody_who_takes_the_seat_is_followed_even_if_they_never_pause():
+    t = Turns()
+    assert [t.say(ONE, quiet=3) for _ in range(5)] == [6] * 5
+    took = [t.say(TWO) for _ in range(8)]
+    assert took[:3] == [0] * 3 and took[-2:] == [6] * 2 and t.near.close_by  # not at once, and not never
+
+
+def test_a_colleague_further_away_or_a_learnt_voice_never_gives_up_the_seat():
+    t = Turns()
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    assert not any(t.say(TWO, level=-39.0) for _ in range(8)) and not t.near.close_by
+    t = Turns((ONE, 1.0))
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    assert not any(t.say(TWO) for _ in range(8))
+
+
+def test_the_person_is_kept_while_they_go_on_speaking_between_others():
+    t = Turns()
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    assert [t.say(TWO if i % 3 else ONE, quiet=5) for i in range(12)] == [0 if i % 3 else 6 for i in range(12)]
+
+
+def soft(near, level, seconds=1.5):
+    """Speech that nobody was in the middle of, at this loudness: seconds until it is listened to, or None."""
+    noise = np.random.default_rng(3)
+    for _ in range(12):
+        near.near(np.zeros(voice.BLOCK, np.float32), False, False)
+    for i in range(int(seconds * voice.RATE / voice.BLOCK)):
+        if near.near((noise.normal(0, 1, voice.BLOCK) * 10 ** (level / 20)).astype(np.float32), True, False):
+            return (i + 1) * voice.BLOCK / voice.RATE
+    return None
+
+
+def test_the_person_is_never_unheard_because_they_speak_more_quietly_than_before():
+    t = Turns()
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    assert soft(t.near, -30) < 0.1 and not t.near.soft
+    t.near.ended()
+    assert 0.4 < soft(t.near, -54) < 0.7 and t.near.soft  # not at once: it may be somebody further away, so the voice decides
+    t.near.ended()
+    assert not t.near.soft and t.near.usual > -40
+
+
+def test_nothing_quieter_is_listened_to_when_voices_cannot_be_told_apart():
+    near = Closest(None)
+    near.usual = -30.0
+    assert soft(near, -54) is None
+
+
+def test_somebody_who_goes_on_speaking_quietly_is_heard_at_once_again():
+    t = Turns()
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    before = t.near.usual
+    assert t.say(ONE, level=-50.0, quiet=1) == 6 and abs(t.near.usual - before) < 4  # one quiet phrase says little
+    assert t.say(ONE, level=-50.0, quiet=1) == 6 and t.near.usual < before - 10
+    assert soft(t.near, -50) < 0.1
+
+
+def test_a_colleague_who_speaks_quietly_is_still_left_out():
+    t = Turns()
+    [t.say(ONE, quiet=3) for _ in range(5)]
+    before = t.near.usual
+    assert [t.say(TWO, level=-50.0, quiet=1) for _ in range(4)] == [0] * 4 and t.near.usual == before

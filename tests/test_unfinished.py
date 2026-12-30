@@ -135,3 +135,33 @@ def test_an_answer_in_plain_words_still_gets_through(run):  # noqa: F811
     brain = Words("Paris is the capital of France.")
     _, said = run(brain, ask="what is the capital of France")
     assert finals(said) == ["Paris is the capital of France."] and brain.asked == 3
+
+
+def test_a_stopped_job_that_goes_on_counts_as_running_from_the_first_moment(run):  # noqa: F811
+    """They said stop and then continue. If the PC goes down before the next step, the job must be brought up again."""
+    kept = []
+
+    class Going(Long):
+        def stream(self, messages, careful=False):
+            if self.asked == 4 and not kept:
+                self.agent._stop = True
+                self.agent.submit("continue")
+                kept.append(b"")
+            elif kept == [b""]:
+                kept[:] = [unfinished.FILE.read_bytes()]  # the model has only been asked, and nothing was done yet
+            return super().stream(messages, careful)
+    brain = Going(9)
+    real = Agent._task
+    try:
+        def task(self, b):
+            b.agent = self
+            real(self, b)
+            if self._after:  # what the worker does between two jobs
+                self._inbox, self._after, self._stop = [*self._after], [], False
+                real(self, b)
+        Agent._task = task
+        run(brain, pages(9), ask=ASK)
+    finally:
+        Agent._task = real
+    unfinished.FILE.write_bytes(kept[0])
+    assert Agent(Settings(), lambda *_: None).bring_back() == ASK

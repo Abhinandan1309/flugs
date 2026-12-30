@@ -3,6 +3,7 @@ be able to give orders. Nothing is recorded for it: Windows only tells how loud 
 the microphone goes up and down together with that, it is hearing the speakers. With headphones it never does."""
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections import deque
@@ -14,6 +15,7 @@ KEEP = 40.0    # seconds of loudness to look back on
 QUIET = 0.002  # below this the PC is as good as silent
 ALIKE = 0.82   # how well the two must go together
 LAGS = range(-6, 19)  # the sound reaches the microphone a little later than Windows reports it
+FAINT = 0.03  # of full volume; below this a voice can't be made out
 
 
 def _shape(level: np.ndarray, floor: float) -> np.ndarray:
@@ -58,7 +60,7 @@ class Speakers:
         self._ended = threading.Event()
 
     def start(self) -> None:
-        self._ended.clear()
+        self.stop()  # whoever still watches for the session before
         threading.Thread(target=self._watch, args=(self._ended,), daemon=True, name="speakers").start()
 
     def stop(self) -> None:
@@ -134,8 +136,10 @@ def _audio() -> tuple:
         _iid_ = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
         _methods_ = [*(COMMETHOD([], HRESULT, name) for name in  # the ones before it, which are never called
                        ("RegisterControlChangeNotify", "UnregisterControlChangeNotify", "GetChannelCount", "SetMasterVolumeLevel",
-                        "SetMasterVolumeLevelScalar", "GetMasterVolumeLevel", "GetMasterVolumeLevelScalar", "SetChannelVolumeLevel",
-                        "SetChannelVolumeLevelScalar", "GetChannelVolumeLevel", "GetChannelVolumeLevelScalar", "SetMute")),
+                        "SetMasterVolumeLevelScalar", "GetMasterVolumeLevel")),
+                     COMMETHOD([], HRESULT, "GetMasterVolumeLevelScalar", (["out"], POINTER(c_float), "level")),
+                     *(COMMETHOD([], HRESULT, name) for name in
+                       ("SetChannelVolumeLevel", "SetChannelVolumeLevelScalar", "GetChannelVolumeLevel", "GetChannelVolumeLevelScalar", "SetMute")),
                      COMMETHOD([], HRESULT, "GetMute", (["out"], POINTER(c_int), "muted"))]
 
     class Device(IUnknown):
@@ -160,17 +164,51 @@ def _devices():
     return comtypes.CoCreateInstance(comtypes.GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), interface=_audio()[2])
 
 
+def silent() -> str:
+    """Why nothing can be heard from this PC: its sound is muted or turned all the way down. Nothing if it can, or if Windows doesn't say."""
+    import ctypes
+    from ctypes import POINTER
+
+    try:
+        import comtypes
+        with contextlib.suppress(OSError):  # this thread may have been set up in another way already
+            comtypes.CoInitializeEx(0)
+        volume = _audio()[1]
+        now = ctypes.cast(_devices().GetDefaultAudioEndpoint(0, 0).Activate(volume._iid_, 23, None), POINTER(volume))
+        return "muted" if now.GetMute() else "turned down" if now.GetMasterVolumeLevelScalar() < FAINT else ""
+    except Exception:  # a PC without speakers answers with a COMError, which is no OSError
+        return ""
+
+
+def _own_name(device) -> str:
+    """Windows' own name for a device, which stays the same."""
+    import ctypes
+
+    name = ctypes.c_void_p(device.GetId())
+    try:
+        return ctypes.wstring_at(name)
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(name)
+
+
+def loudspeakers() -> str:
+    """Windows' own name for the loudspeakers or earphones that are chosen there, or nothing if it doesn't say."""
+    try:
+        import comtypes
+        with contextlib.suppress(OSError):
+            comtypes.CoInitializeEx(0)
+        return _own_name(_devices().GetDefaultAudioEndpoint(0, 0))
+    except Exception:  # a PC without speakers answers with a COMError, which is no OSError
+        return ""
+
+
 def _usual_microphone() -> tuple[str, bool]:
     """Windows' own name for the microphone that is chosen there, and whether it is muted."""
     import ctypes
-    from ctypes import POINTER, c_void_p
+    from ctypes import POINTER
 
     device = _devices().GetDefaultAudioEndpoint(1, 0)
-    name = c_void_p(device.GetId())
-    try:
-        chosen = ctypes.wstring_at(name)
-    finally:
-        ctypes.windll.ole32.CoTaskMemFree(name)
+    chosen = _own_name(device)
     try:
         volume = _audio()[1]
         muted = bool(ctypes.cast(device.Activate(volume._iid_, 23, None), POINTER(volume)).GetMute())

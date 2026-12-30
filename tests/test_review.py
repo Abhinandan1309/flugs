@@ -292,6 +292,17 @@ def test_a_button_that_turned_out_to_send_gets_the_pause_from_then_on(tmp_path):
     assert not known.wonders(win, "Go!")
     known.save()
     assert Learned(tmp_path / "learned.json").final(win, "Go!") == "send"
+    slip = Learned(tmp_path / "c.json")
+    for n, seen in enumerate(([Element(2, "text", "Please fill in the date", (0, 0, 9, 9))], [], None, [Element(2, "text", "Message sent", (0, 0, 9, 9))])):
+        assert slip.wonders(win, "Go!"), n  # a mistake in the form, or a window that couldn't be read, says nothing about the button
+        slip.clicked(win, go, [go], {"Go!"})
+        slip.looked(win, [go], lambda seen=seen: seen)
+    assert slip.final(win, "Go!") == "send"
+    for _ in range(3):
+        assert slip.wonders(win, "Wave")
+        slip.clicked(win, Element(1, "button", "Wave", (0, 0, 9, 9)), [go], {"Go!"})
+        slip.looked(win, [go])
+    assert not slip.wonders(win, "Wave") and slip.final(win, "Wave") == ""
     undo = Learned(tmp_path / "b.json")
     undo.clicked(win, go, [go], {"Go!"})
     undo.looked(win, [go, Element(2, "text", "Message sent", (0, 0, 9, 9)), Element(3, "button", "Undo", (0, 0, 9, 9))])
@@ -359,3 +370,25 @@ def test_in_the_running_app_a_slow_card_still_leaves_all_the_time(monkeypatch, t
         desk = start_app(pc, [act({"do": "click", "id": 1}), act({"do": "done", "text": "Sent."})], review_seconds=1.0, ask_first=False)
         desk.ask("answer it")
         assert shown and sent and 0.9 < sent[0] - shown[0] < 2.2
+
+
+def test_talk_nearby_only_stops_the_clock_and_their_own_words_start_it_again(held):
+    t, got = start(held)
+    for _ in range(12):  # a call: more than the whole pause, in gaps that are each shorter
+        held.talking = True
+        time.sleep(0.08)
+        held.talking = False
+        time.sleep(0.12)
+    t.join(0.5)
+    assert got["answer"] is True
+
+
+def test_after_their_own_words_all_of_the_pause_is_left(held):
+    t, got = start(held)
+    time.sleep(0.15)
+    held.talking = True
+    time.sleep(0.1)
+    held.spoke, ended = time.monotonic(), time.monotonic()
+    held.talking = False
+    t.join(2)
+    assert got["answer"] is True and time.monotonic() - ended >= 0.38

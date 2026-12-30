@@ -3,6 +3,7 @@
 The microphone may hear this voice through the speakers, so `mine` tells whether words that were heard are only our own."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import difflib
 import queue
@@ -12,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from . import hadley, mic, overheard
 from .hadley import Hadley, spoken
 
 LONGEST, WAITING = 180, 3
@@ -59,12 +61,18 @@ class Talker:
         self.waits: Callable[[], bool] = lambda: False  # whether somebody is talking right now
         self.open: Callable[[], bool] = lambda: False  # whether the microphone is listening
         self._held = 0.0  # since when she waits for whoever made a sound
+        self._broke = False  # whether they were told that her voice had breaks
+        self._gave_way = False  # whether she has done that in this answer already
         self._unnoticed, self._noticed = 0.0, False  # seconds said that the microphone didn't hear, and whether it heard something this time
         self.saying = False
         self.broken = ""
         self.hadley = Hadley()
         self.by = "windows"  # or hadley
         self._windows = None  # the voice that comes with Windows, once it is needed
+        self.tell: Callable[[str, str], None] = lambda kind, text: None  # for the person: "trace" for Activity, "beside" for the bar, next to the answer
+        self.renew: Callable[[], bool] = lambda: False  # has the sound devices listed again
+        self._through, self._asked = (-1, ""), -60.0  # the loudspeakers of the list in use, and when a new one was asked for because they failed
+        self._silent = self._instead = ""  # why nothing could be heard, or not her voice, as it was told last
 
     def say(self, text: str, voice: str = "") -> None:
         if not (said := aloud(text)) or self.broken:
@@ -88,6 +96,22 @@ class Talker:
             self._start()
             self._queue.put((self._cut, ""))
 
+    def _account(self) -> None:
+        """Says why they hear nothing, or another voice than the one they chose. Once, until it changes."""
+        instead = self.hadley.why_not if self.by == "hadley" else ""
+        if instead.split("(")[0] != self._instead:
+            self._instead = instead.split("(")[0]
+            if instead:
+                self.tell("trace", f"The voice of Windows answers for now, not Hadley, because {instead}.")
+        if self.hadley.breaks and not self._broke:
+            self._broke = True
+            self.tell("trace", f"Hadley ran out of sound for a moment, because this PC was busy ({hadley.free_mb():.0f} MB of memory free). She now gets more ready before she speaks.")
+        silent = overheard.silent()
+        if silent != self._silent:
+            self._silent = silent
+            if silent:
+                self.tell("beside", f"I'm answering aloud, but the sound of this PC is {silent}.")
+
     def hush(self) -> None:
         """Be quiet at once: they are talking, or have stopped it."""
         self._cut += 1
@@ -102,8 +126,9 @@ class Talker:
         """The microphone hears something while she speaks. With earphones that can only be a person, so she holds on at once;
         through loudspeakers it may be herself, and the words will tell."""
         self._noticed = True
-        if self.saying and self._unnoticed >= PROOF:
+        if self.saying and self._unnoticed >= PROOF and not self._gave_way:
             self._held = time.monotonic()
+            self._gave_way = True  # once in an answer. Where others talk all day she would never get through it, and words still silence her
 
     def nothing(self, own: bool = False) -> None:
         """No words came of it, so she goes on. If it was her `own` voice, the microphone does hear her."""
@@ -185,12 +210,32 @@ class Talker:
                 self._windows.Speak("", 1 | 2)
                 break
 
+    def _same_loudspeakers(self) -> bool:
+        """Whether the sound library's list still begins with what Windows plays through. Earphones may have been plugged in since."""
+        now = overheard.loudspeakers()
+        if self._through[0] != mic.lists or not self._through[1]:
+            self._through = mic.lists, now  # listed again meanwhile
+        return not now or now == self._through[1]
+
     def _with_hadley(self, text: str, cut: int) -> bool:
         """Whether she has said it, or had to be quiet. If not, the voice of Windows says it."""
         try:
-            heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held)
+            if not self._same_loudspeakers():
+                self.renew()
+            try:
+                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held)
+            except hadley.NoCard:
+                if time.monotonic() < self._asked + 60:  # a PC without any would be asked at every answer
+                    raise
+                self._asked = time.monotonic()
+                if not self.renew():
+                    raise
+                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held)
             self.hadley.failed = 0
             return heard or cut != self._cut
+        except hadley.NoCard as exc:  # it doesn't count: with other loudspeakers she is there again
+            print(f"The loudspeakers couldn't be opened: {exc}", file=sys.stderr)
+            return False
         except Exception as exc:
             self.hadley.failed += 1
             print(f"Hadley couldn't speak: {exc!r}", file=sys.stderr)
@@ -201,6 +246,7 @@ class Talker:
             cut, text = self._queue.get()
             if not text:
                 try:
+                    self._same_loudspeakers()  # so that a change before the first answer is noticed
                     if self.hadley.usable:
                         self.hadley.load()
                 except Exception as exc:
@@ -212,8 +258,10 @@ class Talker:
                 time.sleep(0.04)  # never talks over them
             if cut != self._cut:
                 continue
+            with contextlib.suppress(Exception):  # it may only never keep the answer back
+                self._account()
             note = self.told(text, time.monotonic())
-            self.saying, self._noticed, heard = True, False, self.open()
+            self.saying, self._noticed, self._gave_way, heard = True, False, False, self.open()
             try:
                 if self.by != "hadley" or not self.hadley.usable or not self._with_hadley(text, cut):
                     self._with_windows(text, cut)

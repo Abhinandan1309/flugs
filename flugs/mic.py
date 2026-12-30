@@ -25,6 +25,24 @@ class NoMicrophone(RuntimeError):
     pass
 
 
+lists = 0  # how often the devices were listed again
+
+
+def renew(library) -> bool:
+    """Has the sound library list the devices again. Whether it did. No microphone may be open meanwhile."""
+    global lists
+    with silence() as free:
+        if not free:
+            return False
+        try:
+            library._terminate()
+            library._initialize()
+        except Exception:
+            return False  # then the old list has to do
+        lists += 1
+        return True
+
+
 class Resampler:
     """Brings sound recorded at another rate to the one the speech model takes, block by block without seams."""
 
@@ -58,14 +76,7 @@ class Microphone:
         self.used: list = []  # devices that opened but then gave no sound
 
     def _refresh(self) -> None:
-        with silence() as free:
-            if not free:
-                return
-            try:
-                self.sd._terminate()
-                self.sd._initialize()
-            except Exception:
-                pass  # then the old list has to do
+        renew(self.sd)
 
     def _choices(self) -> list[tuple[int | None, float, int]]:
         """Device number, its own rate and its channels. The one chosen in Windows comes first."""

@@ -7,11 +7,14 @@ from flugs.fits import Fit, harsh
 STOPS = ["pkill -f vllm", "kill -9 1234", "sudo systemctl stop vllm", "docker stop web", "scancel 55", "taskkill /F /IM python.exe", "Stop-Process -Id 4",
          "ssh gpu-12 'pkill -f vllm'", "kubectl scale deploy web --replicas=0", "docker compose restart", "tmux kill-server", "ray stop"]
 LOSES = ["git push --force", "git reset --hard HEAD~3", "git restore .", "terraform destroy", "docker compose down -v", "redis-cli flushall",
-         "find . -name '*.log' -delete", "truncate -s 0 app.log", "kubectl delete ns prod", "DROP TABLE users;", "cd x && rm -rf build"]
+         "find . -name '*.log' -delete", "truncate -s 0 app.log", "kubectl delete ns prod", "DROP TABLE users;", "cd x && rm -rf build",
+         "cd build\nrm -rf old", "cd build\r\ndel /q *.log", "  rm -rf build", "ls old | xargs -n 1 rm -rf", "find . -name '*.o' -exec rm {} \\;", "cmd /c rd /s /q C:\\x",
+         "powershell -NoProfile -Command \"rm x -r\"", "bash -c 'rm -rf x'", "time rm -rf x", "if exist x del x", "for f in *; do rm $f; done", "for %f in (*.tmp) do del %f"]
 SHIPS = ["npm publish", "terraform apply -auto-approve", "twine upload dist/*", "kubectl apply -f prod.yaml", "helm upgrade web ./chart"]
 PLAIN = ["git status", "git push origin main", "git commit -m 'remove old code'", "git restore --staged a.py", "pytest -q", "docker ps", "docker compose up -d",
          "kubectl get pods", "kubectl logs -f web-1", "nvidia-smi", "netstat -ano", "terraform plan", "grep -rn 'rm -rf' .", "python train.py", "ssh gpu-12",
-         "tail -f app.log", "systemctl status vllm", "echo \"drop table\"", "npm run build", "python format_code.py", "git log --grep='reset'"]
+         "tail -f app.log", "systemctl status vllm", "echo \"drop table\"", "npm run build", "python format_code.py", "git log --grep='reset'", "cd build\ndir", "man rm", "which rm del",
+         "echo done\npython delete_old.py", "powershell -c \"dir\"", "cmd /c dir", "ls | xargs wc -l", "find . -exec grep rm {} \\;"]
 
 
 @pytest.mark.parametrize("command,kind", [*((c, "end") for c in STOPS), *((c, "delete") for c in LOSES), *((c, "release") for c in SHIPS),

@@ -170,13 +170,20 @@ def spot_of(hwnd: int) -> tuple:
     """Where a window is and how it is shown, for `put_back`."""
     p = _Placement(ctypes.sizeof(_Placement))
     user32.GetWindowPlacement(w.HWND(hwnd), ctypes.byref(p))
-    return window_rect(hwnd), p.show
+    return window_rect(hwnd), p.show, p
+
+
+def was_small(spot: tuple) -> bool:
+    return spot[1] == 2
 
 
 def put_back(hwnd: int, spot: tuple) -> bool:
-    (l, t, r, b), show = spot
+    (l, t, r, b), show, placement = spot
     if not user32.IsWindow(w.HWND(hwnd)):
         return False
+    if was_small(spot):  # minimised, its corner is far outside every screen. Only Windows' own note of it knows where it opens again
+        placement.flags |= 4  # not waiting for a program that hangs
+        return bool(user32.SetWindowPlacement(w.HWND(hwnd), ctypes.byref(placement)))
     if user32.IsZoomed(w.HWND(hwnd)) or user32.IsIconic(w.HWND(hwnd)):
         user32.ShowWindowAsync(w.HWND(hwnd), 9)
         _until(lambda: not user32.IsZoomed(w.HWND(hwnd)) and not user32.IsIconic(w.HWND(hwnd)), 1.0)
@@ -348,6 +355,33 @@ def place(hwnd: int, where: str, screen: Monitor | None = None) -> bool:
             return False
         time.sleep(0.03)
     return True
+
+
+def clipboard_text() -> str | None:
+    """The text that pasting would put in, "" if there is none, or None if it can't be read now."""
+    k, u = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    k.GlobalLock.argtypes, k.GlobalLock.restype = [ctypes.c_void_p], ctypes.c_void_p
+    k.GlobalUnlock.argtypes, k.GlobalSize.argtypes, k.GlobalSize.restype = [ctypes.c_void_p], [ctypes.c_void_p], ctypes.c_size_t
+    u.OpenClipboard.argtypes, u.GetClipboardData.argtypes, u.GetClipboardData.restype = [w.HWND], [w.UINT], ctypes.c_void_p
+    for _ in range(20):  # another program may have it open for a moment
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return None
+    try:
+        if not u.IsClipboardFormatAvailable(13):
+            return ""
+        memory = u.GetClipboardData(13)
+        at = k.GlobalLock(memory) if memory else None
+        if not at:
+            return None
+        try:
+            return ctypes.string_at(at, k.GlobalSize(memory)).decode("utf-16-le", "replace").partition("\0")[0]
+        finally:
+            k.GlobalUnlock(memory)
+    finally:
+        u.CloseClipboard()
 
 
 def to_clipboard(path, image=None) -> bool:

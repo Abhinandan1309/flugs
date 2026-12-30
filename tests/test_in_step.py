@@ -269,3 +269,58 @@ def test_a_message_that_leaves_its_box_after_a_second(start):
     desk.ask("write good morning to Leah and send it")
     assert "enter" in pc.did("key") and not [line for line in desk.agent.history if line.startswith("NOT SENT")]
     assert any("has left its box" in line for line in desk.agent.history)
+
+
+def test_a_quick_pointer_does_not_rush_what_is_there_to_be_watched():
+    """Without its pace a slide would be there all at once, and a page would be gone through before it has loaded."""
+    from flugs.executor import Executor
+    x = Executor.__new__(Executor)
+    for glide, shown in ((0.0, 0.15), (0.4, 0.4)):
+        x.glide = glide
+        assert x.watched == shown
+
+
+def letter(pc, delay):
+    """A letter with the cursor in it, and a button that brings up a window of its own a moment later."""
+    page, box = Thing("document", "Page", (0, 200, 900, 700), "text"), App(2, "Save As", "app.exe", [Thing("edit", "File name", (300, 300, 600, 330))], rect=(250, 250, 700, 500))
+
+    def comes():
+        pc.windows.insert(0, box)
+        pc.focus = box.things[0]
+    pc.windows = [App(1, "Letter", "app.exe", [Thing("button", "Find rooms", (100, 100, 200, 140), does=lambda: later(pc, (delay, comes))), page])]
+    pc.focus = page
+
+
+@pytest.mark.parametrize("delay, keys", [(0.03, "enter"), (0.09, "enter"), (0.15, "enter"), (0.09, "down")])
+def test_a_key_waits_for_the_window_that_the_click_before_it_opens(start, delay, keys):
+    pc = Pc()
+    letter(pc, delay)
+    desk = start(pc, says([{"do": "key", "keys": keys}]), pointer_speed="fast")
+    desk.ask("put the letter into the folder for Asha")
+    assert keys not in pc.did("key") and any("the front window changed" in x for x in desk.agent.history)
+
+
+def test_only_the_first_key_after_a_click_waits_when_cursor_keys_follow_each_other(start):
+    pc = Pc()
+    booking(pc)
+    desk = start(pc, says([{"do": "key", "keys": k} for k in ("down", "down", "tab")]), pointer_speed="fast")
+    waits = []
+    desk.agent._let_it_come = waits.append
+    desk.ask("go to the third room")
+    assert pc.did("key") == ["down", "down", "tab"] and len(waits) == 1
+
+
+@pytest.mark.parametrize("pointer, moved", [((1500, 300), True), ((500, 300), False)])
+def test_the_wheel_turns_the_window_in_front_wherever_the_pointer_was_left(start, pointer, moved):
+    pc = Pc(screens=((0, 0, 1000, 800), (1000, 0, 2000, 800)))
+    booking(pc)
+    pc.windows.append(App(5, "Mail", "mail.exe", rect=(1000, 0, 2000, 760)))
+    asked = []
+
+    def model(messages):
+        asked.append(1)
+        pc.at = pointer if len(asked) == 1 else pc.at
+        return act({"do": "scroll", "amount": 4}, LOOK) if len(asked) == 1 else act({"do": "done", "text": "ok"})
+    desk = start(pc, model)
+    desk.ask("show me the rooms further down")
+    assert pc.did("scroll") == ["4"] and bool(pc.did("move")) == moved and pc.under(*pc.at).title == "Booking"

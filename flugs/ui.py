@@ -25,7 +25,7 @@ from .config import PER_SERVER, Settings, get_key, is_private_host, set_key
 from .icons import Icons
 from .learned import Learned
 from .marks import Marks, screen_at
-from .takeover import HOTKEYS
+from .takeover import HOTKEYS, TYPING_HOLD
 from .theme import IconButton, Orb, Switch, Words
 
 ICON = str(Path(__file__).parent / "art" / "flugs.ico")
@@ -58,7 +58,6 @@ NO_MORE = re.compile(r"(?:please )?(?:forget|cancel|drop|clear|stop using) (?:th
 BOX = 344  # pixels
 PLAN_SHOWN, PLAN_LINES = 6000, 9  # milliseconds a new plan is shown, and how many of its steps at once
 SLOW = 3.0  # seconds without a word from the model before saying what it is waiting for
-TYPING_HOLD = 4.0  # seconds after the last key in the text box
 LISTENING_REMINDER = 600  # seconds with the microphone on and nothing said
 
 
@@ -122,14 +121,18 @@ class Cleaner(QTimer):
     def __init__(self, parent) -> None:
         super().__init__(parent, interval=1000, timeout=self._clean)
         gc.disable()
-        self._full = time.monotonic()
+        self._full, self._loaded = time.monotonic(), False
+        self.speaking: Callable[[], bool] = lambda: False  # whether anyone is, the person or Flugs
         self.start()
 
     def _clean(self) -> None:
         now = time.monotonic()
-        if now - self._full > 120:
+        if now - self._full > 120 and not self.speaking():  # everything stands still meanwhile, also the sound
             self._full = now
             gc.collect()
+            if not self._loaded:
+                self._loaded = True
+                gc.freeze()  # what has been loaded by now stays for good, and looking through it each time took a sixth of a second
         elif gc.get_count()[0] > 2000:
             gc.collect(1)
 
@@ -208,13 +211,14 @@ class SettingsDialog(QDialog):
     connected = Signal(str, object, str)
     WIDE = 560
 
-    def __init__(self, settings: Settings, parent=None, shortcut: str = "") -> None:
+    def __init__(self, settings: Settings, parent=None, shortcut: str = "", instead: str = "") -> None:
         super().__init__(parent)
-        self.settings, self.opens_with = settings, shortcut
+        self.settings, self.opens_with, self.instead = settings, shortcut, instead  # why the voice of Windows answers, if it does
         self.setWindowTitle("Flugs settings" if settings.server_url else "Welcome to Flugs")
         self.setFixedWidth(self.WIDE if settings.server_url else 440)
         self.setStyleSheet(theme.fill(theme.DIALOG))
         self._parts()
+        self._opened = self._chosen()
         self.result = QLabel("", objectName="status", wordWrap=True)
         self.save, self.cancel = button("Save" if settings.server_url else "Connect", "primary"), button("Cancel")
         self.anyway = button("Save anyway")
@@ -321,7 +325,8 @@ class SettingsDialog(QDialog):
         talk.add("Only listen to my voice", self.only_me, "Best with other people around. It learns from the next few things you say, so nobody else should speak then. "
                  "What it learns stays on this PC, and is deleted when you turn this off")
         talk.add("Answer out loud", self.speak, "Short answers and questions. Nothing leaves this PC")
-        talk.add("Voice", self.voice_name, "Hadley sounds natural. The voice of Windows takes over if this PC is short of memory")
+        talk.add("Voice", self.voice_name, f"Right now the voice of Windows answers, because {self.instead}" if self.instead else
+                 "Hadley sounds natural. The voice of Windows takes over if this PC is short of memory")
         work.add("Before it sends, pays or deletes", self.before, "Also for forms, terms and installing. Waiting for your click also covers running commands")
         work.add("Action speed", self.pointer)
         work.add("Custom instructions", self.instructions, below=True)
@@ -431,14 +436,25 @@ class SettingsDialog(QDialog):
         return box
 
     def _read(self) -> Settings | None:
+        """The settings with what was changed here. The rest stays as it is by now: tuning, or a word to the bar, may have changed it meanwhile."""
         try:
-            extra = json.loads(self.extra.toPlainText().strip() or "{}")
-            if not isinstance(extra, dict):
-                raise ValueError
+            now = self._chosen()
         except ValueError:
             self._tell("Extra options must be valid JSON, such as {}.")
             return None
-        return Settings(**{**self.settings.__dict__, "server_url": self.url.text().strip(),
+        new = {k: v for k, v in now.items() if v != self._opened[k]}
+        if "server_url" in new or "model" in new:  # its options were chosen along with it
+            new |= {k: now[k] for k in ("server_url", "model", "extra_body", "send_images")}
+        if self.forget.isChecked():
+            new["memory"] = []
+        return Settings(**{**self.settings.__dict__, **new})
+
+    def _chosen(self) -> dict:
+        """What the boxes and switches say."""
+        extra = json.loads(self.extra.toPlainText().strip() or "{}")
+        if not isinstance(extra, dict):
+            raise ValueError
+        return {"server_url": self.url.text().strip(),
                            "model": self.model.text().strip(), "send_images": self.images.isChecked(),
                            "extra_body": extra,
                            "listen": self.listen.isChecked(), "nearest": self.nearest.isChecked() or self.only_me.isChecked(), "only_me": self.only_me.isChecked(),
@@ -454,8 +470,7 @@ class SettingsDialog(QDialog):
                            "direct_press": self.direct.isChecked(),
                            "ask_first": self.before.currentData() == "ask", "speak": self.speak.currentData(), "voice_name": self.voice_name.currentData(),
                            "review_seconds": 0.0 if self.before.currentData() == "go" else self.settings.review_seconds or 3.0,
-                           "instructions": self.instructions.toPlainText().strip()[:4000],
-                           "memory": [] if self.forget.isChecked() else self.settings.memory})
+                           "instructions": self.instructions.toPlainText().strip()[:4000]}
 
     def _done(self) -> None:
         """Save. If the server has changed, find it first and fill in what the person needn't know."""
@@ -584,8 +599,10 @@ class Overlay(QWidget):
         super().__init__()
         self.settings = settings
         self.cleaner = Cleaner(self)
+        self._windows: dict[type, QDialog] = {}  # Settings and Activity, while they are open
         self._wish = ""  # what the person asked for, to carry over a restart
         self._tuning, self._tries, self._quiet = False, 0, time.monotonic()
+        self._untuned = settings  # as they were when the tuning began
         self.tuned.connect(self._keep_tuning)
         self.tuner = QTimer(self, interval=3000, timeout=self._tune)  # started with the app itself, not in tests
         self.agent = Agent(settings, self.event_in.emit, self.hotkey.emit, Learned(), Icons())
@@ -609,7 +626,7 @@ class Overlay(QWidget):
         self._finished = False  # the latest news is the result, so it outlives the task
         self._news = ""  # the latest thing to say in the pill
         self._spoken = self._understood = ""  # the last thing they said, for good and for as long as it is shown
-        self._told = 0.0  # when the message under the bar appeared
+        self._shown_at = 0.0  # when the message under the bar appeared
         self._wrong = False  # and whether it is that something failed
         self._announced = False
         self._doing = ""  # the step it is on, for whoever points at the bar
@@ -619,11 +636,15 @@ class Overlay(QWidget):
         self._asked_for = (0, 0)  # requests finished, and all of them
         self._parts: list[str] = []  # the answers to those that are finished
         self.talker = speak.Talker()
+        self._other_voice = -600.0  # when they were told that another voice is left out
         self._choices, self._left_out = [], -60.0  # the answers offered, and when words were last left out as somebody else's
         self.agent.also = self.voice.also
         self.voice.ours = lambda text, began, follows: self.talker.mine(text, began, follows) and not self._chosen(text)
         self.talker.waits = lambda: self.agent.talking
+        self.talker.tell = self.event_in.emit
+        self.talker.renew = self.voice.look_again
         self.talker.open = lambda: self.voice.on and not self.voice.muted
+        self.cleaner.speaking = lambda: self.talker.saying or self.agent.talking or self.talker.open() and self.voice.loudness > 0
         self._by_voice = False  # how the last request came
         self._told = True  # nobody needs to be called over
         self._drag: QPoint | None = None
@@ -767,6 +788,7 @@ class Overlay(QWidget):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         self.message.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.message.setCursor(Qt.CursorShape.PointingHandCursor)  # a click puts it away
         self.message.hide()
         col.addWidget(self.message, 0, centre)
         col.addStretch()  # when something below goes, the bar itself stays where it is
@@ -834,6 +856,7 @@ class Overlay(QWidget):
             return
         self._tuning = True
         s, lines = copy.deepcopy(self.settings), []
+        self._untuned = copy.deepcopy(self.settings)
 
         def work():
             out = None
@@ -859,7 +882,8 @@ class Overlay(QWidget):
             self._log("info", line)
         if worked and (s.server_url, s.model) == (self.settings.server_url, self.settings.model):
             for k in PER_SERVER:
-                setattr(self.settings, k, getattr(s, k))
+                if getattr(self.settings, k) == getattr(self._untuned, k):  # or it was changed meanwhile, and that counts
+                    setattr(self.settings, k, getattr(s, k))
             self.settings.note_server(tuned=True)
             self._store()
 
@@ -976,7 +1000,7 @@ class Overlay(QWidget):
         if text == AS_ADMIN and not win32.is_admin():
             self._as_admin(carry_on=True)
             return
-        if profile := connect.named(text, self.settings.servers):
+        if not chosen and (profile := connect.named(text, self.settings.servers)):
             self._use(profile)
             return
         self._update_overlays()
@@ -988,7 +1012,9 @@ class Overlay(QWidget):
         if voice.holds(text) and self.agent.busy and not chosen:  # typed or spoken: at once, without asking the model what it might mean
             self.agent.stop()
             return
-        if fact := REMEMBER.fullmatch(text.strip()):
+        if chosen:
+            pass  # the words of a button are an answer, whatever else they could mean
+        elif fact := REMEMBER.fullmatch(text.strip()):
             self._remember(fact[1].strip())
         elif self.agent.rules and NO_MORE.fullmatch(text.strip()):  # without any, “clear the rules” is about something else, as in Excel
             self.agent.rules = []
@@ -1034,10 +1060,14 @@ class Overlay(QWidget):
     def _halt(self) -> None:
         """Stop the task; with no task running, stop listening."""
         if self.agent.busy:
+            self._ended = time.monotonic()
             self.talker.hush()
             self.agent.stop()
-        else:
+        elif time.monotonic() < self._ended + 1.5:
+            self.talker.hush()  # meant for the work, which ended in that moment or had been stopped by the click before
+        elif self.voice.on:
             self.voice.stop()
+            self._tell("The microphone is off. Press Mic to talk to me again.")
 
     def _update_overlays(self) -> None:
         self.agent.executor.overlays = [int(self.winId()), *self.marks.handles()]
@@ -1153,11 +1183,13 @@ class Overlay(QWidget):
             self.talker.hush()  # these are theirs, or they wouldn't have come this far
         if kind in ("words", "muted", "off"):
             self.agent.forget_guess()  # there was more to come, or nothing will
+        if kind in ("words", "heard"):
+            self.agent.spoke = time.monotonic()  # before it hears that they have finished
         self.agent.talking = kind in ("hearing", "words", "thinking") and self.voice.on
         if kind != "thinking":  # the words stay up until the whole phrase takes their place
             self._words = text if kind == "words" else ""
         if kind in ("hearing", "words") and self.agent.talking:
-            self.agent.read_ahead()
+            self.agent.read_ahead(self._words)
         if kind == "downloading":
             self._arriving(text)
         elif kind == "she came":
@@ -1183,6 +1215,11 @@ class Overlay(QWidget):
             self._heard(text)
         elif kind == "recognised":
             self._tell("I know your voice now, and only listen to you.")
+        elif kind == "stranger" and text:
+            if time.monotonic() > self._other_voice + 600:  # it may be a colleague who talks all day
+                self._other_voice = time.monotonic()
+                self._tell("I hear somebody, but further away or in another voice than before, so I left that out. If it's you, say it again a little closer." if text == "further" else
+                           "I'm following the voice I heard before, so I left that out. If it was meant for me, say it again a little louder.")
         elif kind == "stranger":
             self._tell("That isn't the voice I know, so I'm not acting on it. If it's you, turn off “Only listen to my voice” in Settings.")
         elif kind == "microphone":
@@ -1191,7 +1228,12 @@ class Overlay(QWidget):
             self._hearing = "silenced"  # until it can be heard again
             self._tell(f"{f'“{text}”' if text else 'The microphone'} is muted in Windows or by its own switch, so I can't hear you.")
             self._show_pill()
+        elif kind == "unclear":
+            self._tell("I can hear you, but I can't make out the words. Try a little closer to the microphone.")
+        elif kind == "lost":
+            self._tell("The microphone stopped while you were speaking, so I didn't get that. Please say it again.")
         elif kind == "away":
+            self._hearing = "away"  # until one is there again
             self._tell(f"{text} I'll go on listening as soon as one is there.")
         elif kind == "overheard":  # the words themselves are nobody's business
             self._log("info", "Ignored something this PC's own speakers said.")
@@ -1220,7 +1262,7 @@ class Overlay(QWidget):
             self.agent.guess(text)
 
     def _heard(self, text: str) -> None:
-        if voice.bare(text).lower() in ("", "please", "so", "and", "like", "the", "a"):
+        if not self._chosen(text) and voice.bare(text).lower() in ("", "please", "so", "and", "the", "a"):
             return  # only a sound of thinking, or the end of what was said before
         text = arrange.numbered(text)
         if not self.settings.server_url and self.agent.state == IDLE:
@@ -1229,17 +1271,39 @@ class Overlay(QWidget):
             self._take(text, spoken=True)
 
     def _remind(self) -> None:
-        if self.agent.state == IDLE and self._hearing not in ("muted", "silenced"):
+        if self.agent.state == IDLE and self._hearing not in ("muted", "silenced", "away"):
             self._tell("Still listening. Press ■ to switch the microphone off.")
 
     # ------------------------------------------------------ window
 
+    def _put_up(self, dialog: QDialog, closed: Callable[[], None] = lambda: None) -> None:
+        """Beside the bar and the cards, never instead of them: Stop and Cancel have to work whatever is open."""
+        kind = type(dialog)
+
+        def over(*_) -> None:
+            if self._windows.get(kind) is dialog:
+                del self._windows[kind]
+            dialog.deleteLater()
+            closed()
+        self._windows[kind] = dialog
+        dialog.finished.connect(over)
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def _settings(self, another: bool = False) -> None:
-        dialog = SettingsDialog(self.settings, shortcut=self.agent.takeover.hotkey)
+        if dialog := self._windows.get(SettingsDialog):
+            dialog.raise_()
+            dialog.activateWindow()
+        else:
+            dialog = SettingsDialog(self.settings, shortcut=self.agent.takeover.hotkey,
+                                    instead=self.talker.hadley.why_not if self.settings.voice_name == "hadley" else "")
+            self._put_up(dialog, self._settings_closed)
         if another:
             dialog._change_server()
-        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
-        dialog.exec()
+
+    def _settings_closed(self) -> None:
         if not self.settings.learn:
             self.agent.learned.forget()
             self.agent.icons.forget()
@@ -1264,10 +1328,11 @@ class Overlay(QWidget):
         QTimer.singleShot(400 if on else 0, tell_windows)  # by then the model's pictures are taken the other way
 
     def _activity(self) -> None:
+        if before := self._windows.get(QDialog):
+            before.close()  # what it says is old by now
         dialog = QDialog()
         dialog.setStyleSheet(theme.fill(theme.DIALOG))
         dialog.setWindowTitle("Flugs activity")
-        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         dialog.resize(520, 420)
         try:
             about = [*details.lines(self.agent), ""]
@@ -1276,7 +1341,7 @@ class Overlay(QWidget):
         text = QPlainTextEdit("\n".join([*about, *(f"{'You: ' if kind == 'user' else ''}{line}" for kind, line in self.lines)]))
         text.setReadOnly(True)
         QVBoxLayout(dialog).addWidget(text)
-        dialog.exec()
+        self._put_up(dialog)
 
     def _apply_colours(self) -> None:
         self.marks.colours = (self.settings.card_background, self.settings.card_text)
@@ -1376,7 +1441,7 @@ class Overlay(QWidget):
 
     def _read_by_now(self) -> bool:
         """Whether the message has been there long enough to be read once. Its page may change in the very moment it appears."""
-        return time.monotonic() - self._told > 2 + 0.3 * len(self.message.text().split())
+        return time.monotonic() - self._shown_at > 2 + 0.3 * len(self.message.text().split())
 
     def _put_message_away(self) -> None:
         self.message.hide()
@@ -1438,6 +1503,15 @@ class Overlay(QWidget):
             if not self._announced:
                 self._step(str(value))
             self._announced = False
+        elif kind == "beside":  # about how it answers, so it never takes the place of the answer
+            self._log("info", str(value))
+            if self.message.isHidden() or self.message.text() == self._arrived:
+                self._tell(str(value), log=False)
+            else:
+                wrong, about = self._wrong, self._about
+                self._tell(f"{self.message.text()}\n{value}", log=False, stays=not self.read.isActive())
+                self._wrong, self._about = wrong, about
+                self._show_pill()
         elif kind == "trace":  # only for the Activity window: why something wasn't carried out
             self._log(kind, str(value))
         elif kind == "step":
@@ -1568,8 +1642,8 @@ class Overlay(QWidget):
         step = next((s for s, done in self._steps if not done), "") if state == WORKING and self._part[1] > 1 else ""
         title = step or self._title  # in a long job, the part it is on says more than the name of the whole
         voice_text = {"loading": "Starting the mic…", "listening": "Listening", "hearing": "Hearing you…",
-                      "thinking": "Got it…", "muted": "Muted", "silenced": "The microphone is muted in Windows"}.get(self._hearing, "")
-        if state in (PAUSED, CONFIRM, REVIEW):
+                      "thinking": "Got it…", "muted": "Muted", "silenced": "The microphone is muted in Windows", "away": "No microphone"}.get(self._hearing, "")
+        if state in (CONFIRM, REVIEW) or state == PAUSED and self._hearing not in ("hearing", "thinking"):
             text = STATUS[state]
         elif self._hearing in ("hearing", "thinking"):
             text = self._words or self._understood or voice_text
@@ -1602,8 +1676,8 @@ class Overlay(QWidget):
                 part.style().polish(part)
         mood = {WORKING: "working", PAUSED: "paused", CONFIRM: "confirm", REVIEW: "confirm"}.get(
             state, "error" if self._wrong and not self.message.isHidden() else "done" if self._finished and text == self._news else
-            "listening" if self._hearing not in ("", "muted") else "idle")
-        if self._hearing == "hearing" and state in (IDLE, WORKING):
+            "listening" if self._hearing not in ("", "muted", "away") else "idle")
+        if self._hearing == "hearing" and state in (IDLE, WORKING, PAUSED):
             mood = "hearing"
         for ball in (self.orb, self.dot):
             ball.set_mood("working" if ball is self.dot and mood == "idle" and self.input.hasFocus() else mood, state == WORKING or mood == "hearing")
@@ -1637,7 +1711,7 @@ class Overlay(QWidget):
         """Something the person needs to know about the app itself."""
         if log:
             self._log("info", text)
-        self._wrong, self._about, self._told = False, None, time.monotonic()
+        self._wrong, self._about, self._shown_at = False, None, time.monotonic()
         self.message.setText(text)
         self.message.ensurePolished()
         wide = min(self.width() - 8, self.message.fontMetrics().horizontalAdvance(text) + 34)
@@ -1684,13 +1758,19 @@ class Overlay(QWidget):
             return
         moved = (e.globalPosition().toPoint() - self._pressed).manhattanLength() > 8
         self._drag = None
+        if e.button() != Qt.MouseButton.LeftButton:
+            return  # that is for the menu
         if moved:
             screen = QGuiApplication.screenAt(self.geometry().center()) or self._screen()
             self._on, area = screen.name(), screen.availableGeometry()
             share = (self.geometry().center().x() - area.left()) / max(1, area.width())
             self._side = "left" if share < 1 / 3 else "right" if share > 2 / 3 else "centre"
             self._refit()
-        elif self.orb.geometry().united(self.pill.geometry()).contains(e.position().toPoint()):
+            return
+        at = lambda part: not part.isHidden() and part.rect().contains(part.mapFrom(self, e.position().toPoint()))  # noqa: E731
+        if at(self.message):
+            self._put_message_away()
+        elif at(self.orb) or at(self.pill) or not self.box.isHidden() and at(self.dot):
             self._toggle_box()
 
     def contextMenuEvent(self, e) -> None:

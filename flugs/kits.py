@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import re
 
-# What belongs to each: how its lines in the full instructions begin
+# What belongs to each: how its lines in the full instructions begin. Long enough that a rule of the user's own, such as “In Excel, …”, stays in the core
 LINES = {
     "sheets": ("- In Excel,",),
     "drawing": ("- To draw a picture",),
-    "3d": ("- In 3D,",),
+    "3d": ("- In 3D, simulation",),
     "teaching": ("- When the user wants to be shown",),
 }
 WORDS = {

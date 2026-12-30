@@ -22,6 +22,9 @@ SUNDAY = date(2026, 12, 27)
     ("book 2 tickets for Dune tomorrow", "The tickets are in the basket", False),  # nothing to compare
     ("move Friday's review to 5 Jan", "The review is on 5 January now", False),
     ("mark 12 rows and march on", "Marked 12 rows", False),
+    ("send the 10 decks to Asha", "Sent on 29 December", False),  # words that only begin like a month
+    ("give the 5 marketing people access", "They have access from 1 January", False),
+    ("book a table on 3 Sept", "Table booked for September 4", True),
 ])
 def test_a_different_day_is_noticed(request_, answer, wrong):
     assert dates.differs(request_, answer, SUNDAY) is wrong

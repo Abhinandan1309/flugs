@@ -56,6 +56,8 @@ def already_running(patience: float = 0.0) -> bool:
             break
         time.sleep(0.1)
     hwnd = user32.FindWindowW(None, "Flugs")
+    while hwnd and not win32.process_name(win32.pid_of(hwnd)).startswith("python"):  # the folder of that name, open in File Explorer
+        hwnd = user32.FindWindowExW(None, ctypes.c_void_p(hwnd), None, "Flugs")
     if hwnd:
         user32.ShowWindow(hwnd, 9)
         user32.SetForegroundWindow(hwnd)

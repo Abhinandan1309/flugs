@@ -147,6 +147,8 @@ class Closest:
     FAR = 9.0  # decibels below their usual level. Hardly a word of theirs is that quiet, and no two in a row
     BRIEF = 14.0  # decibels a word or two must be quieter to be somebody else's, as they're too short to tell the voice
     KEEPS = 45.0  # seconds without a word from them, after which somebody else may be the one
+    SOFTLY = 0.5  # seconds of speech below the line, after which it is listened to all the same, and the voice tells whose it is
+    SEAT = 4.0  # decibels below their usual level that somebody in their place may be
 
     def __init__(self, who: Callable | None = None, mine: tuple | None = None) -> None:
         self.who = who  # tells voices apart, if its model is there
@@ -167,7 +169,11 @@ class Closest:
         self._phrase: list[float] = []
         self._turned_away: np.ndarray | None = None  # the last voice that wasn't taken for theirs, while theirs is hardly known
         self._barely = False  # whether anything in this phrase was only just taken for their voice
-        self._since = 0.0
+        self._since = self._without = 0.0  # seconds since something close was heard, and since something of theirs was
+        self._which, self._turned_in = 0, 0  # phrases begun, and the one in which another voice was turned away last
+        self.soft, self._afar = False, 0.0  # whether this phrase began below the line, and how long there has been speech there
+        self._softly = 0  # phrases of theirs in a row that did
+        self.close_by = False  # whether what was left out last was as loud as they usually are
         self.forget()
 
     @staticmethod
@@ -177,21 +183,41 @@ class Closest:
     def line(self) -> float:
         """Quieter than this is somebody else."""
         now = float(np.percentile(self._phrase, 85)) if len(self._phrase) >= 5 else -200.0
-        below = self.BELOW + 4 * bool(self.who)  # it decides by the voice, so the person may also speak softly
-        return max(now, self.usual if self.usual is not None else -200.0) - below
+        return (now if self.soft else max(now, self._floor())) - self._below()
+
+    def _floor(self) -> float:
+        return self.usual if self.usual is not None else -200.0
+
+    def _below(self) -> float:
+        return self.BELOW + 4 * bool(self.who)  # it decides by the voice, so the person may also speak softly
 
     def near(self, block: np.ndarray, speech: bool, talking: bool) -> bool:
         """Whether speech in this block is theirs."""
         seconds = len(block) / RATE
         self._levels.append(self.level(block))
+        self._without += seconds
         if not speech:
             self._since += seconds
+            self._afar = max(0.0, self._afar - seconds / 2)  # words have gaps
             if self._since > self.KEEPS:
                 self.forget()
             return False
+        if self.soft and max(self._levels) >= self._floor() - self._below():
+            self.soft = False  # now there is somebody at their usual loudness
         close = max(self._levels) >= self.line()
+        if not close and not talking and self.who and self.print is not None:
+            # They may have leant back, or Windows has turned the microphone down
+            self._afar += seconds
+            if self._afar >= self.SOFTLY:
+                self.soft, self._phrase = True, [self._levels[-1]]
+                self._since += seconds
+                return True
         if close:
-            self._since = self.ignored = 0.0
+            self._afar = 0.0
+            if self.soft:
+                self._since += seconds  # whether it is theirs isn't known yet
+            else:
+                self._since = self.ignored = 0.0
             self._phrase.append(self._levels[-1])
         else:
             self._since += seconds
@@ -199,16 +225,17 @@ class Closest:
         return close
 
     def ended(self) -> None:
-        self._phrase = []
+        self._phrase, self.soft, self._afar = [], False, 0.0
 
     def begin(self) -> None:
         """A new phrase, of which nothing is known yet."""
         self._whole, self._tail, self.looked = None, None, 0
+        self._which += 1
 
     def forget(self) -> None:
         """Whoever speaks next is the one to listen to."""
         self.usual = self.pitch = self.tone = self.print = None
-        self.known, self.clear, self.heard_for, self._turned_away = 0, 1.0, 0.0, None
+        self.known, self.clear, self.heard_for, self._turned_away, self._without = 0, 1.0, 0.0, None, 0.0
         if self.mine:
             self.print, self.clear, self.heard_for, self.known = self.mine[0].copy(), self.mine[1], self.HEARD[-1], 1
 
@@ -283,8 +310,10 @@ class Closest:
         if self.usual is not None and level > self.usual + 5 and seconds >= 0.8 and not self.mine:
             self.forget()  # clearly louder than the one before, so somebody else has taken over the microphone
             return True
-        if whole and self.print is not None and seconds >= 1.0 and self.heard_for < self.SURE_OF and (self.usual is None or level > self.usual - 6):
-            again, self._turned_away = self._turned_away, v
+        # The one before hasn't been heard for a while, and somebody else speaks where they sat. A voice nearby that is as loud must do so in two phrases
+        gone = not self.mine and self._without > self.KEEPS and self.usual is not None and level > self.usual - self.SEAT and self._turned_in != self._which
+        if whole and self.print is not None and seconds >= 1.0 and (gone or self.heard_for < self.SURE_OF and (self.usual is None or level > self.usual - 6)):
+            again, self._turned_away, self._turned_in = self._turned_away, v, self._which
             if again is not None and float(v @ again) >= limit:
                 self.forget()  # the same voice twice in a row: this is who is talking, and what was learnt before was too little
                 return True
@@ -396,9 +425,14 @@ class Closest:
             if not other:
                 out += said[a:b]
                 kept.append((a, b))
+        self.close_by = self.usual is not None and float(np.percentile(loud, 75)) > self.usual - self.SEAT
         if learn and kept:
+            self._without = 0.0
             now = float(np.percentile([x for a, b in kept for x in loud[a:b]], 75))
             quieter = self.usual is not None and now < self.usual - 3.5  # perhaps somebody else, so hardly anything is learnt from it
+            self._softly = self._softly + 1 if self.who and self.usual is not None and now < self.usual - self._below() else 0
+            if self._softly > 1:  # by their voice it was them, and twice in a row, so that is how loud they are now
+                self.usual, self._softly = now, 0
             self.usual = now if self.usual is None else self.usual + (0.1 if quieter else 0.4) * (now - self.usual)
             if quieter or self._barely:
                 return out
@@ -653,7 +687,8 @@ class Segmenter:
         self.early, self._patience = blocks(early), blocks(patient)
         self.patient = 0  # the words so far sound unfinished, so allow a longer pause, or one twice as long
         self.draft: np.ndarray | None = None  # what was said so far, while a pause may be the end
-        self.lead: collections.deque = collections.deque(maxlen=blocks(lead))
+        self._lead = blocks(lead)
+        self.lead: collections.deque = collections.deque(maxlen=blocks(lead + 3 * Closest.SOFTLY))  # that much may have passed before soft speech counts
         self.talking = False
         self.count = 0  # which phrase this is
         self._parts: list[np.ndarray] = []
@@ -671,7 +706,8 @@ class Segmenter:
                 return None
             self.talking = True
             self.count += 1
-            self._parts, self._quiet, self._spoken, self.patient = list(self.lead), 0, 1, 0
+            soft = bool(self.near and self.near.soft)
+            self._parts, self._quiet, self._spoken, self.patient = list(self.lead)[0 if soft else -self._lead:], 0, 1, 0
             self.lead.clear()
             return None
         self._parts.append(block)
@@ -938,6 +974,7 @@ class Transcriber:
         options = rt.SessionOptions()
         options.intra_op_num_threads = 4
         options.enable_cpu_mem_arena = False  # give memory back between phrases
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # as quick, for half the processor time, which everything else on the PC gets
         self.model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", MODEL_DIR, quantization="int8",
                                          sess_options=options, providers=["CPUExecutionProvider"])
         self._timed = self.model.with_timestamps()
@@ -1098,6 +1135,7 @@ class Job:
         self.audio, self.phrase, self.live, self.last = audio, phrase, live, last
         self._turn = threading.Lock()  # an error and the end of the phrase can come at the same moment, and only one side may try again
         self.ended = time.monotonic()  # when its last sound was heard
+        self.soft = False  # below their usual loudness, so perhaps somebody further away
         self.keep, self.decided = False, threading.Event()
         self.failed = False
         self.text: str | None = None
@@ -1117,13 +1155,19 @@ class Job:
 
 
 class Voice:
-    """`emit(kind, text)`: loading, listening, hearing, words, likely (what `heard` will say unless they go on), thinking, heard, overheard, played (what is being heard comes from this PC, or is its own voice), left out (somebody else said it), stranger, recognised, away (no microphone for now), microphone (another one is used from now on), silenced, muted, off, error."""
+    """`emit(kind, text)`: loading, listening, hearing, words, likely (what `heard` will say unless they go on), thinking, heard, overheard, played (what is being heard comes from this PC, or is its own voice), left out (somebody else said it), stranger (several times in a row; “another” if it is only not the voice from before), recognised, away (no microphone for now), microphone (another one is used from now on), silenced, muted, off, error."""
 
     def __init__(self, emit: Callable[[str, str], None]) -> None:
         self.emit = emit
         self._run: threading.Event | None = None  # set to end the current listening session
         self._transcriber: Callable[[np.ndarray], str] | None = None
         self._loading = threading.Lock()
+        self._using = threading.Lock()  # held while a microphone is open: two sessions at once would pull the sound library from under each other
+        self._renew, self._renewed = threading.Event(), threading.Event()  # the list of sound devices is to be read again, and was
+        self._worded = -1  # the newest phrase of which words were shown
+        self._further = 0  # phrases in a row that came from further away
+        self._wordless = 0  # phrases in a row in which there was speech but no words
+        self._silenced = False  # whether they were told that Windows has the microphone muted
         self._current: Job | None = None  # being transcribed right now
         self._next_live = 0.0
         self._speakers = Speakers()  # so that a call or a video can't give orders
@@ -1179,13 +1223,30 @@ class Voice:
         """What one session has to say. Once another has begun, the one before it keeps quiet."""
         def tell(kind: str, text: str = "") -> None:
             if self._run is None or self._run is ended:
+                if kind == "listening":
+                    self._silenced = False  # if it still is, that has to be said again
                 self.emit(kind, text)
         return tell
+
+    def look_again(self) -> bool:
+        """The loudspeakers are others than before, or won't open, and the sound library only sees that when it is started again.
+        Whether it was: by whoever listens, who has the microphone open, or else here."""
+        from .mic import renew
+        if self._using.acquire(blocking=False):
+            try:
+                import sounddevice
+                return renew(sounddevice)
+            finally:
+                self._using.release()
+        if not self.on or self.muted:
+            return False
+        self._renewed.clear(), self._renew.set()
+        return self._renewed.wait(2)
 
     def _listen(self, ended: threading.Event) -> None:
         jobs: queue.Queue = queue.Queue()
         emit = self._teller(ended)
-        from .mic import Microphone, NoMicrophone
+        from .mic import WONT_OPEN, Microphone, NoMicrophone
 
         try:
             emit("loading", "")
@@ -1196,18 +1257,32 @@ class Voice:
             threading.Thread(target=self._transcribe, args=(jobs, ended), daemon=True, name="speech").start()
             blocks: queue.Queue = queue.Queue()
             mic = Microphone(blocks.put, RATE, BLOCK)
-            self._speakers.start()
-            mic.open()
+            until = time.monotonic() + RETRY
+            while not self._using.acquire(timeout=0.05):  # the session before this one is still letting go
+                if ended.is_set():
+                    return
+                if time.monotonic() > until:
+                    raise NoMicrophone(WONT_OPEN)
             try:
+                if ended.is_set():
+                    return
+                self._speakers.start()
+                mic.open()
                 if ended.is_set():
                     return
                 self.through = mic.name
                 emit("listening", "")
                 job: Job | None = None  # the phrase that may just have ended
                 live: Job | None = None
+                shown = -1  # the phrase of which they were shown that it is heard
                 usual = self._speakers.microphone  # the one chosen in Windows when this one was opened
                 without = 0  # times in a row that no sound came
-                silenced = False
+                gone = False  # there was no microphone any more when they unmuted it
+
+                def while_muted() -> None:
+                    emit("muted")
+                    while self.muted and not ended.wait(0.05):
+                        pass
 
                 def start_over() -> Segmenter:
                     """So that nothing carries over from before an interruption."""
@@ -1220,36 +1295,61 @@ class Voice:
                     new.count = cutter.count
                     return new
 
+                def settle(job: Job, audio: np.ndarray) -> None:
+                    """That was all they said."""
+                    if job.decide(True):  # once more, as a whole
+                        job = Job(audio, cutter.count, last=True)
+                        job.decide(True)
+                        jobs.put(job)
+
                 while not ended.is_set():
                     if self.muted:
                         # Really lets go of the microphone, and forgets anything half said, at once.
                         mic.rest()
                         cutter = start_over()
                         job = live = None
-                        emit("muted")
-                        while self.muted and not ended.wait(0.05):
-                            pass
+                        while_muted()
                         if ended.is_set():
                             return
                         cutter = start_over()  # the last sound from before may have come late
-                        mic.wake()
-                        emit("listening")
+                        try:
+                            mic.wake()
+                            emit("listening")
+                        except NoMicrophone:
+                            gone = True  # another one is looked for below
                     now = self._speakers.microphone
                     usual = usual or now
-                    other = bool(now) and now != usual  # such as earphones that were plugged in, or out
+                    changed = bool(now) and now != usual  # such as earphones that were plugged in, or out
+                    other = changed or self._renew.is_set()
                     try:
-                        block, without = blocks.get(timeout=0.5), 0
+                        block, without = None if gone else blocks.get(timeout=0.5), 0
                     except queue.Empty:  # unplugged, or taken by another program
                         block, without = None, without + 1
                         if without < 4 and not other:
                             continue
                     if block is None or other and not cutter.talking:  # a phrase that has begun is finished first
+                        if cutter.talking:  # no more sound comes. They had finished if they were silent already
+                            pending, job = job, None
+                            if pending and (audio := cutter.finish()) is not None:
+                                emit("thinking", "")
+                                settle(pending, audio)
+                            else:
+                                self._drop(pending)
+                                if self._worded == cutter.count:  # and it wasn't only a noise
+                                    emit("lost", "")
                         emit("loading", "")
                         cutter = start_over()
-                        job, live, until, without, before, told = None, None, time.monotonic() + RETRY, 0, mic.name, False
+                        job, live, until, without, before, told, gone = None, None, time.monotonic() + RETRY, 0, mic.name, False, False
                         while not ended.is_set():
+                            if self.muted:
+                                while_muted()
+                                emit("loading", "")
+                                until, told = time.monotonic() + RETRY, False
+                                continue
                             try:
+                                self._renew.clear()
                                 mic.open()
+                                self._renewed.set()
                                 break
                             except NoMicrophone as exc:
                                 if time.monotonic() > until and not told:  # it goes on by itself when one is there again
@@ -1258,7 +1358,7 @@ class Voice:
                                 ended.wait(1)
                         if ended.is_set():
                             return
-                        if other or mic.name != before:  # another one sounds different, and is nearer or further away
+                        if changed or mic.name != before:  # another one sounds different, and is nearer or further away
                             self._near.forget()
                             clean = Cleaner()
                         usual, self.through = self._speakers.microphone, mic.name
@@ -1267,9 +1367,9 @@ class Voice:
                         emit("listening", "")
                         continue
                     mic.works()
-                    if self._speakers.silenced != silenced:
-                        silenced = not silenced
-                        emit("silenced", mic.name) if silenced else emit("listening")
+                    if self._speakers.silenced != self._silenced:
+                        emit("silenced", mic.name) if self._speakers.silenced else emit("listening")
+                        self._silenced = self._speakers.silenced
                     cutter.near = self._near if self.nearest else None  # may have been changed in Settings
                     if self.claps and claps.feed(block):
                         emit("clap", "")
@@ -1277,11 +1377,14 @@ class Voice:
                     cleaned = clean(block)
                     audio = cutter.feed(clean.sound, cleaned)
                     self.loudness = float(np.clip((10 * np.log10(np.mean(np.square(clean.sound, dtype=np.float64)) + 1e-9) + 52) / 30, 0, 1)) if cutter.talking else 0.0
-                    if cutter.talking and not before:
+                    soft = bool(cutter.near and cutter.near.soft)  # perhaps somebody further away, so nothing is shown until the voice is known
+                    if cutter.talking and not soft and shown != cutter.count:
+                        shown = cutter.count
                         emit("hearing", "")
                     if cutter.draft is not None and job is None:
                         self._drop(live)
                         live, job = None, Job(cutter.draft, cutter.count)
+                        job.soft = soft
                         jobs.put(job)
                     elif job and cutter.talking and cutter.draft is None:
                         self._drop(job)  # they carried on talking
@@ -1299,10 +1402,7 @@ class Voice:
                             self._drop(live)
                             live, job = None, Job(audio, cutter.count)
                             jobs.put(job)
-                        if job.decide(True):  # once more, as a whole
-                            job = Job(audio, cutter.count, last=True)
-                            job.decide(True)
-                            jobs.put(job)
+                        settle(job, audio)
                         job = None
                     elif before and not cutter.talking:
                         self._drop(live)
@@ -1311,9 +1411,13 @@ class Voice:
                     elif cutter.talking and job is None and (live is None or live.decided.is_set()) \
                             and time.monotonic() >= self._next_live and (words := cutter.so_far()) is not None:
                         live = Job(words, cutter.count, live=True)
+                        live.soft = soft
                         jobs.put(live)
             finally:
-                mic.close()
+                try:
+                    mic.close()
+                finally:
+                    self._using.release()
         except NoMicrophone as exc:
             emit("error", str(exc))
         except Exception as exc:
@@ -1416,7 +1520,10 @@ class Voice:
         if job.live:
             # The first words are what shows that it is listening, so there's no rest until some are up
             self._next_live = time.monotonic() + REST * (time.monotonic() - started) * bool(text)
+            if job.soft and not self._near.sure():
+                return
             if text and not job.decided.is_set() and not ended.is_set() and not self.muted:
+                self._worded = job.phrase
                 emit("played") if overheard else emit("words", text)
             return
         job.text = text
@@ -1434,10 +1541,20 @@ class Voice:
             emit("overheard" if overheard else "heard", "" if overheard else text)
         if follow and self.nearest and not text and known and known.words:
             emit("left out")
-            if len(known.words) > 2 and self._near.mine:
+            if len(known.words) > 2 and (self._near.mine or self._near.close_by):
                 self._near.strangers += 1
                 if self._near.strangers == 3:
-                    emit("stranger")
+                    emit("stranger", "" if self._near.mine else "another")
+            elif len(known.words) > 2 and job.soft:
+                self._further += 1
+                if self._further == 3:
+                    emit("stranger", "further")
+        if text and not overheard:
+            self._further = self._wordless = 0
+        elif known and not known.words and not job.soft and len(job.audio) > 1.5 * RATE:
+            self._wordless += 1
+            if self._wordless == 2:  # once may have been a cough or a chair
+                emit("unclear")
         if text and follow and self.nearest and not overheard:
             try:
                 self._near.words(known, job.audio, learn=True)  # this was them, so remember how they sound

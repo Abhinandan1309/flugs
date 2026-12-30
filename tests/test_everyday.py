@@ -92,8 +92,7 @@ def test_a_browser_is_asked_again_until_it_agrees_with_itself(monkeypatch):
 
 def test_unchanged_parts_of_a_window_are_not_read_again(monkeypatch):
     from PIL import Image
-    inspector, reads = uia.Inspector.__new__(uia.Inspector), []
-    inspector._kept = {}
+    inspector, reads = uia.Inspector(), []
     inspector._call = lambda *a, **k: reads.append(1) or [Element(0, "button", "Save", (0, 0, 9, 9))]
     monkeypatch.setattr(uia.win32, "window_rect", lambda hwnd: (0, 0, 40, 40))
     frame = Image.new("RGB", (100, 100))

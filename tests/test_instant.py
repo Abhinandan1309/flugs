@@ -129,7 +129,7 @@ def test_a_refusal_ends_it_but_a_failure_goes_to_the_model(agent, monkeypatch):
     monkeypatch.setattr(agent.executor, "run", fail("the user did not allow this"))
     assert ask(agent, "click send")
     monkeypatch.setattr(agent.executor, "run", fail("“Save” is no longer there"))
-    assert not ask(agent, "click save") and "USER: click save" in agent.history and not agent._inbox
+    assert not ask(agent, "click save") and agent._inbox == ["click save"] and "no longer there" in agent.history[-1]  # its words are taken in like any others
 
 
 @pytest.mark.parametrize("said, where", [

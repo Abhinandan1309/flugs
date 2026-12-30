@@ -1,4 +1,7 @@
 """Drawing in a paint program has to leave ink, not a sketch on top of the screen."""
+import re
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -6,6 +9,7 @@ from flugs import capture, win32
 from flugs.agent import Agent
 from flugs.config import Settings
 from flugs.executor import ActionFailed, Observation, along, as_ink, share_marked
+from flugs.uia import Element
 from test_progress import DONE, Brain, run  # noqa: F401
 
 PAINT = win32.Window(7, "Untitled - Paint", "MSPaintApp", 1, "mspaint.exe")
@@ -56,7 +60,7 @@ def paint(monkeypatch):
     """A canvas that takes the ink on the chosen try, or never."""
     ex = Agent(Settings(), lambda *a: None).executor
     ex.tries, ex.takes = [], 1
-    paper = np.full((1000, 1000, 3), 255, np.uint8)
+    ex.sheet = paper = np.full((1000, 1000, 3), 255, np.uint8)
     monkeypatch.setattr(win32, "window_at", lambda x, y: 7)
     monkeypatch.setattr(win32, "describe", lambda hwnd: PAINT)
     monkeypatch.setattr(win32, "is_browser_at", lambda x, y: False)
@@ -81,12 +85,12 @@ STROKE = {"do": "drag", "points": LINE["points"]}
 
 
 def test_a_stroke_that_shows_is_done_once(paint):
-    assert paint.run(STROKE, SCREEN) == "drew a line" and paint.tries == [False]
+    assert paint.run(STROKE, SCREEN) == "drew a line in #000000" and paint.tries == [False]
 
 
 def test_a_missed_stroke_is_drawn_again_slowly(paint):
     paint.takes = 2
-    assert paint.run(STROKE, SCREEN) == "drew a line" and paint.tries == [False, True]
+    assert paint.run(STROKE, SCREEN) == "drew a line in #000000" and paint.tries == [False, True]
 
 
 def test_no_ink_at_all_is_said_plainly(paint):
@@ -94,6 +98,27 @@ def test_no_ink_at_all_is_said_plainly(paint):
     with pytest.raises(ActionFailed, match="left no mark"):
         paint.run(STROKE, SCREEN)
     assert "nothing on the screen changed" in paint.run(STROKE, SCREEN)  # white on white can be meant
+
+
+@pytest.mark.parametrize("share", [0.5, 0.15])
+def test_a_line_that_broke_off_is_said(paint, monkeypatch, share):
+    """A tenth of a line was enough for "drew a line"."""
+    def ink(spots, rest, slowly=False, a=None):
+        way = along(spots)
+        for x, y in way[:max(1, int(share * len(way)))]:
+            paint.sheet[y - 2:y + 3, x - 12:x + 13] = paint.sheet[y - 12:y + 13, x - 2:x + 3] = (36, 28, 237)
+    monkeypatch.setattr(paint, "_ink", ink)
+    said = paint.run(STROKE, SCREEN)
+    assert "in #ed1c24" in said and int(re.search(r"only about (\d+)%", said)[1]) <= 100 * share + 15
+
+
+def test_a_line_that_begins_beside_the_picture_is_not_drawn(paint):
+    on = replace(SCREEN, paper=Element(1, "pane", "Canvas", (300, 300, 900, 900)))
+    with pytest.raises(ActionFailed, match="begins beside the picture"):
+        paint.run({"do": "drag", "points": [[100, 40], [500, 500]]}, on)
+    assert not paint.tries
+    paint.run({"do": "drag", "points": [[295, 400], [500, 500]]}, on)  # just outside there may be a handle
+    assert paint.tries
 
 
 # -- shapes: a made-up Paint with a pencil and a rectangle tool, which keeps what it drew selected until there is a click elsewhere
@@ -252,7 +277,7 @@ def test_a_press_beside_the_picture_is_named(easel):
 
 def test_a_pencil_line_is_left_alone(easel):
     easel.tool = "pencil"
-    assert easel.do({"points": [[300, 500], [400, 300], [500, 500], [300, 500]]}) == "drew a line" and not easel.clicks and not easel.undone
+    assert easel.do({"points": [[300, 500], [400, 300], [500, 500], [300, 500]]}) == "drew a line in #000000" and not easel.clicks and not easel.undone
 
 
 def test_the_model_is_told_where_the_picture_is_in_its_own_numbers():

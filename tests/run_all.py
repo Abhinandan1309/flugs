@@ -39,6 +39,15 @@ def known() -> dict[str, float]:
         return {}
 
 
+def crashed(text: str) -> str:
+    """What is known of a crash: its kind and the thread it was in, which stand first, and the end."""
+    at = max(text.rfind("Fatal Python error"), text.rfind("Windows fatal exception"))
+    if at < 0:
+        return text[-6000:]
+    here = text.find("Current thread", at)
+    return text[max(0, at - 300):at + 1500] + ("\n...\n" + text[here:here + 3000] if here > at + 1500 else "") + "\n...\n" + text[-3000:]
+
+
 def main() -> int:
     ask = argparse.ArgumentParser(description="Runs every automated test")
     ask.add_argument("--lanes", type=int, default=3, choices=(1, 2, 3))
@@ -66,7 +75,9 @@ def main() -> int:
             if code:
                 bad = True
                 cut = min((i for i in (text.find("= FAILURES"), text.find("= ERRORS")) if i >= 0), default=-1)
-                print(re.sub(r"\n=+ slowest durations.*?(?==+ short test summary)", "\n", text[cut:], flags=re.S) if cut >= 0 else text[-6000:], flush=True)
+                print(re.sub(r"\n=+ slowest durations.*?(?==+ short test summary)", "\n", text[cut:], flags=re.S) if cut >= 0 else crashed(text), flush=True)
+                if not ended:
+                    print("Its files, in this order:", " ".join(names), flush=True)
             took: dict[str, float] = {}
             for seconds, name in re.findall(r"^([\d.]+)s (?:call|setup|teardown)\s+tests[/\\](test_\w+\.py)", text, re.M):
                 took[name] = took.get(name, 0.0) + float(seconds)

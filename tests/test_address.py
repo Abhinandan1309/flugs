@@ -84,3 +84,9 @@ def test_a_remembered_voice(tmp_path):
     assert who.remembered(file) is None
     file.write_text('{"voice": [1, 2], "clear": "x"}')
     assert who.remembered(file) is None
+
+
+@pytest.mark.parametrize("text, joined", [("Press the backslash key twice.", "the\\key"), ("Replace every underscore with a space.", "every_with"), ("Rename it to budget underscore march", "budget_march")])
+def test_a_sign_may_be_meant_itself(text, joined):
+    assert address.written(text) == text
+    assert joined in " ".join(address.advice(text, True, SAVED)) and not address.advice(text, False, SAVED)

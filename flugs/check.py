@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import statistics as st
 import sys
 import time
 
 from PIL import Image, ImageDraw
 
-from . import aim, form, missed, models, win32
+from . import aim, form, hadley, kits, missed, models, win32
 from .brain import ActionParser, Brain, BrainError, system_prompt
 from .config import Settings, adopt_key, get_key
 
@@ -35,7 +36,7 @@ def target(x: int, y: int) -> str:
 
 
 def question(s: Settings, screen: str, image: str | None = None, task: str = "") -> list[dict]:
-    """In the same order as the app: fixed instructions, the screen, and the request last."""
+    """What the app sends for a small job: the core of the instructions, the screen, and the request last."""
     task = task or ("click the red button" if image else "press Save")
     last = {"type": "text", "text": f"New from the user:\nUSER: {task}"}
     if image:
@@ -43,7 +44,8 @@ def question(s: Settings, screen: str, image: str | None = None, task: str = "")
             w, h = Image.open(io.BytesIO(base64.b64decode(image.split(",")[1]))).size
             screen = screen.replace("Controls in", f"The picture is {w} x {h} pixels.\nControls in", 1)
         content = [{"type": "text", "text": screen}, {"type": "image_url", "image_url": {"url": image}}]
-    return [{"role": "system", "content": system_prompt(s.send_images, s.instructions, s.memory, s.short_actions, ask_first=s.ask_first, pixels=s.pixel_points)},
+    rules = system_prompt(s.send_images, s.instructions, s.memory, s.short_actions, ask_first=s.ask_first, pixels=s.pixel_points)
+    return [{"role": "system", "content": kits.split(rules)[0]},
             {"role": "user", "content": "So far:\n"},
             {"role": "user", "content": content + [last] if image else f"{screen}\n{last['text']}"}]
 
@@ -153,6 +155,24 @@ def measure_reading_ahead(brain: Brain, s: Settings, say) -> None:
         times[ahead].append(ask(brain, messages)["action"] or 99)
     say(f"  First action {st.median(times[False]):.2f} s after the request, or {st.median(times[True]):.2f} s "
         "when it saw the screen while you were talking")
+
+
+def measure_rules(brain: Brain, s: Settings, say) -> None:
+    """What the length of the instructions costs: when the server reads them for the first time, and in an ordinary step,
+    when it remembers them and only the screen is new. And what it costs to let the model think first."""
+    times: dict[tuple[bool, str], list[float]] = {}
+    for n in range(6):
+        half = bool(n % 2)
+        rules = question(s, SCREEN)[0]["content"]
+        rules = f"Check {time.time_ns()}.\n{rules[:rules.rfind(chr(10), 0, len(rules) // 2)] if half else rules}"  # so that it can't know them yet
+        for how in ("new", "step", "thought")[:2 if half else 3]:
+            messages = question(s, SCREEN.replace("Test (", f"Test {time.time_ns()} (", 1))
+            messages[0] = {"role": "system", "content": rules}
+            reply = ask(brain, messages, careful=how == "thought")
+            times.setdefault((half, how), []).append((reply["action"] if how == "thought" else reply["first"]) or 99)
+    new, step, less, less_step, thought = (st.median(times[k]) for k in ((False, "new"), (False, "step"), (True, "new"), (True, "step"), (False, "thought")))
+    say(f"  Instructions of {len(question(s, SCREEN)[0]['content']):,} letters: first word after {new:.2f} s when they are new to the server, "
+        f"{step:.2f} s in an ordinary step. Half as long: {less:.2f} s and {less_step:.2f} s. First action when it thinks first: {thought:.2f} s")
 
 
 def clicked(s: Settings, r: dict, size: tuple[int, int]) -> tuple[float, float] | None:
@@ -298,6 +318,7 @@ def run(s: Settings, key: str, say=print, halt=lambda: False, sizes: list[tuple[
         say(f"  Models: {', '.join(names)}")
         if s.model not in names and len(names) == 1:
             s.model = names[0]
+        say(f"This PC: {os.cpu_count()} processors, {hadley.free_mb() / 1000:.1f} GB of memory free")
         say("Finding the quickest way to answer")
         if not pick_quickest(brain, s, say):
             say("  The model didn't give a usable answer with any setting.")
@@ -308,6 +329,7 @@ def run(s: Settings, key: str, say=print, halt=lambda: False, sizes: list[tuple[
             return False
         first, action = (st.median(r[k] for r in times) for k in ("first", "action"))
         say(f"  Typical: first word {first:.2f} s, first action {action:.2f} s")
+        measure_rules(brain, s, say)
         s.strict_form = ""
         try_short_actions(brain, s, say)
         try_strict_form(brain, s, say)

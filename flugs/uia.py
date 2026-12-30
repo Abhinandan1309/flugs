@@ -6,6 +6,7 @@ app would otherwise freeze the agent too.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import ctypes
 import re
 import sys
@@ -15,7 +16,7 @@ from collections import Counter
 from ctypes import wintypes as w
 from dataclasses import dataclass, replace
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from . import icons, toolbars, win32
 
@@ -46,10 +47,12 @@ HEAVY = {"excel.exe", "winword.exe", "powerpnt.exe", "outlook.exe"}  # slow to r
 SCROLL_WAIT, GLIDE = 0.75, 0.3  # longest wait after a scroll; an update before GLIDE is only the start of it
 REST = 60.0  # seconds before a page that couldn't be read to its end is tried again
 HUGE = 0.35  # seconds; a web page that takes longer than this to read is read in part from then on
-OUTER, CROWD, FEW = 5, 40, 12  # for such pages: layers always opened, unless this many share one; too few to believe
+OUTER, CROWD, TOO_FEW = 5, 40, 12  # for such pages: layers always opened, unless this many share one; too few to believe
 STARTING = 1.5  # seconds a large program gets to say what it shows. While it starts or calculates it takes many; the next look waits longer
 BLANK = 0.4  # seconds without a page before a browser window is taken to have come up blank
 PAGE_WAIT = 1.0  # seconds a browser gets to list what is on a page for the first time
+TURN = 10.0  # seconds one question may keep the reader from all others. None is given as long
+SHELL = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}  # the taskbar and the desktop
 
 
 @dataclass(frozen=True)
@@ -461,7 +464,7 @@ class _Session:
                 waiting += [(kids.GetElement(i), max(0, outer - 1), page) for i in reversed(range(kids.Length))]
             except Exception:
                 continue
-        return out if inside >= FEW else []
+        return out if inside >= TOO_FEW else []
 
     def chain(self, el) -> list[Element]:
         """The element and its nearest parents, so text inside a button is seen as the button."""
@@ -852,12 +855,13 @@ def _names(chain: list[Element] | None) -> list | None:
 class Inspector:
     def __init__(self) -> None:
         self._cost: dict[int, float] = {}  # how long it took to read all of a window, in seconds
-        self.busy = False  # the last look had to go on without a full answer
+        self._mine = threading.local()  # what a thread's own questions came to, because several of them ask
+        self._lock, self._reading = threading.Lock(), {}  # window -> what is being read of it now, on which picture, and the answer to come
         self._toolbars: tuple = (None, [])  # the same with how each button looked, and in which window
         self._searched: tuple = (None, [])  # the toolbars found in a picture, and which picture that was
         self.drawn = True  # also look for toolbars that a program draws without telling Windows
         self._late: set[int] = set()  # windows that get more time at the next look, because the last one was cut short
-        self._gave_up = self._loaded = False
+        self._loaded = False
         self._kept: dict[int, tuple] = {}  # window -> how it looks, since when, what is in it once that is certain
         self._huge: set[tuple[int, str]] = set()  # windows showing a site whose pages are slow to read. It outlives a reader that got stuck on one
         self._stuck: dict[tuple[int, str], float] = {}  # pages that never came to an end, and until when they aren't read whole again
@@ -867,10 +871,24 @@ class Inspector:
         keep_windows_objects_valid()
         self._pool = cf.ThreadPoolExecutor(1, thread_name_prefix="uia")
         self._session: _Session | None = None
+        self._began = time.monotonic()  # when the reader turned to the question it is at
         self._repainted: dict[int, float] = {}  # browser windows that had come up blank, and when they were woken
 
-    def _call(self, name: str, *args, timeout: float):
+    @property
+    def busy(self) -> bool:
+        """Whether this thread's last look had to go on without a full answer."""
+        return getattr(self._mine, "busy", False)
+
+    def _call(self, name: str, *args, timeout: float, turn: float | None = None):
+        """None if there is no answer in time. The time counts from when the reader turns to the question: waiting for others says
+        nothing about the program. `turn` is how long to wait for that at most."""
+        mine, asked, begun, new = self._mine, time.monotonic(), threading.Event(), []
+        mine.late, mine.waited = False, 0.0
+
         def run():
+            new.append(self._session is None)
+            self._began = time.monotonic()
+            begun.set()
             if self._session is None:
                 self._session, self._loaded = _Session(), True
                 self._session.huge, self._session.stuck = self._huge, self._stuck
@@ -879,15 +897,37 @@ class Inspector:
             except Exception:
                 return None  # handing the error to another thread would take the Windows objects it holds along
 
+        loaded, pool, job = self._loaded, None, None
+        while not begun.wait(0.02 if job else 0):
+            now = time.monotonic()
+            if job is None or job.cancelled():  # new, or the reader was given up while this was waiting
+                pool = self._pool
+                try:
+                    job = pool.submit(run)
+                except RuntimeError:  # given up at this very moment
+                    job = None
+                    time.sleep(0.005)
+            elif turn is not None and now - asked > turn:
+                if job.cancel():
+                    mine.waited = now - asked
+                    return None
+            elif now - max(self._began, asked) > TURN:
+                self._give_up(pool)  # whoever asked that has gone away without doing so
+        mine.waited = time.monotonic() - asked
         try:
-            return self._pool.submit(run).result(timeout + (0 if self._session else 1 if self._loaded else 8))  # only the very first one loads Windows components
+            return job.result(timeout + (0 if not new[0] else 1 if loaded else 8))  # only the very first one loads Windows components
         except cf.TimeoutError:
-            self._gave_up = True
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._new_worker()
+            mine.late = True
+            self._give_up(pool)
             return None
         except Exception:
             return None
+
+    def _give_up(self, pool) -> None:
+        with self._lock:
+            if pool is self._pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+                self._new_worker()
 
     def warm_up(self) -> None:
         """The first call loads Windows components, so do it before it is needed."""
@@ -907,21 +947,23 @@ class Inspector:
         """
         window = win32.describe(hwnd)
         popups = [x.hwnd for x in win32.list_windows(titled_only=False)
-                  if x.hwnd != hwnd and (x.cls == "#32768" or (x.pid == window.pid and not x.title))][:3]
+                  if x.hwnd != hwnd and (x.cls == "#32768" or (x.pid == window.pid and not x.title and x.cls not in SHELL))][:3]
         popups += win32.notifications()[:2]
         browser = win32.is_browser(hwnd)
         parts = win32.parts(hwnd) if window.process.lower() in HEAVY else [hwnd]
         found = []
-        self._gave_up, heavy = False, window.process.lower() in HEAVY
+        mine, gave_up, heavy = self._mine, False, window.process.lower() in HEAVY
         end = time.monotonic() + (STARTING if heavy and hwnd not in self._late else 60)
         for part in [x for x in popups if x not in parts] + parts:
             left = end - time.monotonic()
             if left < 0.05:
-                self._gave_up = True
+                gave_up = True
                 break
+            mine.late, mine.waited = False, 0.0
             found += self._part(part, bounds, None if browser else frame, calm, part == hwnd,
-                                window.process.lower() == "excel.exe", min(5.5, left))
-        self.busy = heavy and self._gave_up
+                                window.process.lower() == "excel.exe", min(5.5, left), shown=frame)
+            gave_up, end = gave_up or mine.late, end + mine.waited
+        mine.busy = heavy and gave_up
         (self._late.add if self.busy and hwnd not in self._late else self._late.discard)(hwnd)
         # Browsers only list what's on the page once somebody has asked, and need a moment to do it.
         begun = time.monotonic()
@@ -932,7 +974,7 @@ class Inspector:
             if now > begun + BLANK and now > self._repainted.get(hwnd, -99) + 3 and win32.foreground() == hwnd:
                 self._repainted[hwnd] = now
                 win32.repaint(hwnd)
-            found = self._part(hwnd, bounds, None, calm, main=True)
+            found = self._part(hwnd, bounds, None, calm, main=True, shown=frame)
         chosen = choose(found, bounds, include_text, limit or LIMIT)
         if frame is None or heavy or win32.is_terminal(window.cls) or not self.drawn:
             return chosen
@@ -949,7 +991,9 @@ class Inspector:
         listed = [e.rect for e in chosen if not e.name]
         inside = [e for e in found if l <= e.center[0] < r and t + (0 if pages else 40) <= e.center[1] < b]
         silent = sum(not e.name and e.kind in BARE and is_icon(e.rect) and not e.guess for e in inside) - len(listed)
-        if silent < 3 and sum(bool(e.name) and e.rect in told for e in inside) >= FEW:
+        named = sum(bool(e.name) and e.rect in told for e in inside)
+        full = len(listed) >= NAMELESS and named > len(listed) + silent  # a page with many small pictures, of which only so many are listed
+        if (silent < 3 or full) and named >= FEW:
             return []  # this program tells Windows what it shows, so there is no need to search the picture
         within = lambda x, y, boxes: any(o[0] <= x < o[2] and o[1] <= y < o[3] for o in boxes)  # noqa: E731
         l, t, r, b = max(l, left), max(t, top), min(r, left + frame.width), min(b, top + frame.height)  # the rest is on another screen
@@ -970,7 +1014,8 @@ class Inspector:
                 out += [(s, w) for s, w in free if not within((s[0] + s[2]) // 2, (s[1] + s[3]) // 2, listed)]
         return [Element(i, "button", "", s, near=w) for i, (s, w) in enumerate(out[:NAMELESS], len(chosen) + 1)]
 
-    def _part(self, hwnd: int, bounds, frame, calm: bool, main: bool, sheet: bool = False, within: float = 5.5) -> list[Element]:
+    def _part(self, hwnd: int, bounds, frame, calm: bool, main: bool, sheet: bool = False, within: float = 5.5,
+              shown: Image.Image | None = None) -> list[Element]:
         left, top = bounds[:2]
         l, t, r, b = win32.window_rect(hwnd)
         look = None
@@ -983,8 +1028,8 @@ class Inspector:
                 calm = calm or time.monotonic() - kept[1] > CALM
             else:
                 self._kept[hwnd] = look, time.monotonic(), None
-        found = self._call("elements", hwnd, 4 if main else 2, sheet, timeout=within)
-        if found is None and win32.is_browser(hwnd) and (site := page_site(win32.describe(hwnd).title)):
+        found = self._shared(shown, (left, top), (l - left, t - top, r - left, b - top), hwnd, 4 if main else 2, sheet, within)
+        if found is None and self._mine.late and win32.is_browser(hwnd) and (site := page_site(win32.describe(hwnd).title)):
             self._huge.add((hwnd, site))  # it never got to the end, so from now on it is read in part
             self._stuck[hwnd, win32.describe(hwnd).title] = time.monotonic() + REST
         found = found or []
@@ -992,6 +1037,32 @@ class Inspector:
             if len(self._kept) > 40:
                 self._kept.clear()
             self._kept[hwnd] = look, 0, found
+        return found
+
+    def _shared(self, frame: Image.Image | None, screen: tuple, area: tuple, hwnd: int, tries: int, sheet: bool,
+                within: float) -> list[Element] | None:
+        """Reads a window, or waits for the answer if it is being read already and still looks the same."""
+        with self._lock:
+            under = self._reading.get(hwnd)
+        if under and frame and under[0] == (screen, area, tries, sheet) and under[1].size == frame.size \
+                and not ImageChops.difference(under[1].crop(area), frame.crop(area)).getbbox():
+            begun = time.monotonic()
+            with contextlib.suppress(cf.TimeoutError):
+                found, self._mine.late = under[2].result(TURN + within)
+                self._mine.waited = time.monotonic() - begun
+                return found
+        answer: cf.Future = cf.Future()
+        if frame:
+            with self._lock:
+                self._reading[hwnd] = (screen, area, tries, sheet), frame, answer
+        found, self._mine.late = None, False
+        try:
+            found = self._call("elements", hwnd, tries, sheet, timeout=within)
+        finally:
+            answer.set_result((found, self._mine.late))
+            with self._lock:
+                if self._reading.get(hwnd, (0, 0, 0))[2] is answer:
+                    del self._reading[hwnd]
         return found
 
     def after_scroll(self, hwnd: int) -> None:
@@ -1043,7 +1114,7 @@ class Inspector:
 
     def glance(self, x: int, y: int) -> list[Element] | None:
         """Like `at` but without checking twice, for when being wrong does no harm."""
-        return self._call("at", x, y, timeout=0.3)
+        return self._call("at", x, y, timeout=0.3, turn=0.3)
 
     def at(self, x: int, y: int) -> list[Element] | None:
         """None means Windows could not tell us."""
@@ -1082,13 +1153,13 @@ class Inspector:
         """The plain text in a window, to see what a click has changed."""
         return {e.name for e in self._call("elements", hwnd, timeout=0.8) or [] if e.kind == "text" and e.name}
 
-    def inside(self, hwnd: int) -> list[Element]:
-        """Everything in one small window, such as a notification."""
+    def inside(self, hwnd: int) -> list[Element] | None:
+        """Everything in one small window, such as a notification. None if it didn't answer, which doesn't mean that nothing is there."""
         begun = time.monotonic()
-        found = self._call("elements", hwnd, timeout=1.5) or []
+        found = self._call("elements", hwnd, timeout=1.5)
         if len(self._cost) > 60:
             self._cost.clear()
-        self._cost[hwnd] = time.monotonic() - begun
+        self._cost[hwnd] = time.monotonic() - begun - getattr(self._mine, "waited", 0.0)
         return found
 
     def cheap(self, hwnd: int) -> bool:
