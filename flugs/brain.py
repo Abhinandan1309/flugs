@@ -180,6 +180,7 @@ def _one_picture(messages: list[dict]) -> list[dict]:
 QUOTED = re.compile(r'\s*(type|open|done|find)\s+"')
 QUOTED_WHOLE = re.compile(r'\s*(type|open|done|find)\s+("(?:[^"\\]|\\.)*")\s*', re.S)
 TYPING = re.compile(r'\s*\{\s*"do"\s*:\s*"type"\s*,\s*"text"\s*:\s*"|\s*type\s+"')
+ANSWERING = re.compile(r'\s*\{\s*"do"\s*:\s*"done"\s*,\s*"text"\s*:\s*"|\s*done\s+"')
 CHUNK = 24  # characters worth typing before the rest has arrived
 
 
@@ -332,13 +333,27 @@ class ActionParser:
         self._verb = ""  # the word that stood before a brace
         self._from: int | None = None  # where the text being typed has been given out up to
         self._given = ""
+        self._told: int | None = None  # where an answer to them begins
         self.broken = ""
         self.words = ""  # the start of what was said besides actions
+
+    def _answer(self, text: str, ch: str) -> dict | None:
+        """An answer that is still being written, as far as it goes, so that it can be said aloud meanwhile."""
+        if ch == '"' and ANSWERING.fullmatch(text):
+            self._told = len(text)
+        if self._told is None or ch != " ":
+            return None
+        try:
+            return {"do": "done", "text": json.loads(f'"{text[self._told:]}"', strict=False), "more": True}
+        except ValueError:
+            return None  # it has already ended
 
     def _piece(self, text: str, ch: str) -> dict | None:
         """The next words of a long text that is still being written."""
         if not self._early:
             return None
+        if answer := self._answer(text, ch):
+            return answer
         if self._from is None:
             if ch == '"' and TYPING.fullmatch(text):
                 self._from = len(text)
@@ -353,7 +368,7 @@ class ActionParser:
         return {"do": "type", "text": words, "more": True}
 
     def _whole(self, action: dict | None) -> dict | None:
-        given, self._from, self._given = self._given, None, ""
+        given, self._from, self._given, self._told = self._given, None, "", None
         if given and action and action.get("do") == "type":
             action = {**action, "text": action["text"][len(given):], "so_far": given}
         return action
@@ -425,7 +440,7 @@ class ActionParser:
                         self.broken = self._buf[:self._buf.rfind("\n")].strip()[:200]
                         return
                     self._string = False
-                if self._string and self._from is not None and (piece := self._piece(self._buf, ch)):
+                if self._string and (self._from is not None or self._told is not None) and (piece := self._piece(self._buf, ch)):
                     yield piece
             elif ch == '"' and forgive.STRAY.search(self._buf[-24:-1]):
                 self._buf = self._buf[:-1]

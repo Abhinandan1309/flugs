@@ -17,6 +17,7 @@ from . import hadley, mic, overheard
 from .hadley import Hadley, spoken
 
 LONGEST, WAITING = 180, 3
+REST = " The rest is on the screen."
 ROOTS = (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices", r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices")
 ECHO = 2.0  # seconds after the last word in which the microphone may still bring it
 LATE = 0.35  # seconds after it in which an echo can still begin. An answer mostly begins later
@@ -26,6 +27,8 @@ RUN, SAME = 10, 0.85  # letters it takes to compare a run of them, and how many 
 ANSWERS = {"yes", "yeah", "no", "nope", "ok", "okay", "please", "sure"}
 HOLDS = 1.5  # seconds she waits for the words after a sound. Without any, it was a cough or a door, and she goes on
 PROOF = 2.0  # seconds she has to have spoken without the microphone noticing before it is clear that it doesn't hear her
+SHORTEST = 20  # letters that are worth beginning with
+UNWRITTEN = 15.0  # seconds she waits for the rest of an answer that has stopped coming
 WAITS = 8.0  # seconds it waits for somebody to finish before it speaks
 
 
@@ -49,12 +52,41 @@ def aloud(text: str) -> str:
     if len(said) > LONGEST:
         cut = [m.end() for m in re.finditer(r"[.!?](?=\s)", said[:LONGEST])]
         said, listed = said[:cut[-1]] if cut else said[:said.rfind(" ", 0, LONGEST)] + ".", True
-    return said + (" The rest is on the screen." if listed and said else "")
+    return said + (REST if listed and said else "")
+
+
+def whole_sentences(text: str) -> str:
+    """The part of an answer that is still being written which can be said already: what ends with a sentence, in its first line.
+    “Dr.”, “No.” and “3.5” end none, and a very short sentence goes together with the next."""
+    ends = [m.end(1) for m in re.finditer(r"""(?:[^\W\d_]{4,}|\d{2,}|[)"”’%])([.!?]["”’)]?)\s+(?=\S)""", text.lstrip().split("\n")[0])]
+    return text.lstrip()[:ends[-1]] if ends and ends[-1] >= SHORTEST else ""
+
+
+class Answer:
+    """One that is said while it is still being written."""
+    def __init__(self, cut: int, said: str) -> None:
+        self.cut, self.said, self.at = cut, said, time.monotonic()
+        self._next: queue.SimpleQueue = queue.SimpleQueue()
+
+    def goes_on(self, said: str) -> None:
+        if rest := said[len(self.said):].strip():
+            self._next.put(rest)
+        self.said, self.at = said, time.monotonic()
+
+    def ends(self) -> None:
+        self._next.put(None)
+
+    def more(self) -> str | None:
+        try:
+            return self._next.get_nowait()
+        except queue.Empty:
+            return "" if time.monotonic() < self.at + UNWRITTEN else None
 
 
 class Talker:
     def __init__(self) -> None:
-        self._queue: queue.Queue[str] = queue.Queue()
+        self._queue: queue.Queue[tuple] = queue.Queue()
+        self._answer: Answer | None = None  # still being written
         self._thread: threading.Thread | None = None
         self._cut = 0  # goes up with each time it had to be quiet, so that a new sentence can't bring an old one back
         self._said: list[list] = []  # when each began, when it ended, and its words
@@ -74,16 +106,35 @@ class Talker:
         self._through, self._asked = (-1, ""), -60.0  # the loudspeakers of the list in use, and when a new one was asked for because they failed
         self._silent = self._instead = ""  # why nothing could be heard, or not her voice, as it was told last
 
-    def say(self, text: str, voice: str = "") -> None:
-        if not (said := aloud(text)) or self.broken:
+    def going(self, text: str) -> None:
+        """An answer that is still being written, as far as it goes. Its finished sentences are said already."""
+        if self.broken or not (said := aloud(whole_sentences(text))) or said.endswith(REST):
             return
+        if not (a := self._answer):
+            self._put(said, Answer(self._cut, said))
+        elif said.startswith(a.said):
+            a.goes_on(said)
+
+    def say(self, text: str, voice: str = "") -> None:
+        said, a, self._answer = aloud(text), self._answer, None
+        if a:
+            if said.startswith(a.said):
+                a.goes_on(said)
+            a.ends()
+            if said.startswith(a.said):
+                return
+        if said and not self.broken:
+            self._put(said)
+
+    def _put(self, said: str, answer: Answer | None = None) -> None:
         self._start()
+        self._answer = answer
         while self._queue.qsize() >= WAITING:  # old news
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
-        self._queue.put((self._cut, said))
+        self._queue.put((self._cut, said, answer))
 
     def _start(self) -> None:
         if not self._thread:
@@ -94,7 +145,7 @@ class Talker:
         """An answer will be said soon. She takes a second to load, which passes while the work is done."""
         if self.by == "hadley" and not self.broken and self._queue.empty():
             self._start()
-            self._queue.put((self._cut, ""))
+            self._queue.put((self._cut, "", None))
 
     def _account(self) -> None:
         """Says why they hear nothing, or another voice than the one they chose. Once, until it changes."""
@@ -115,7 +166,7 @@ class Talker:
     def hush(self) -> None:
         """Be quiet at once: they are talking, or have stopped it."""
         self._cut += 1
-        self._held = 0.0
+        self._held, self._answer = 0.0, None
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
@@ -142,8 +193,12 @@ class Talker:
 
     def told(self, text: str, began: float, ended: float | None = None) -> list:
         """Notes what is being said aloud, so that it can be known again."""
-        self._said = [x for x in self._said if x[1] is None or x[1] > time.monotonic() - 60][-20:] + [[began, ended, set(re.findall(r"\w+", f"{text} {spoken(text)}".casefold())), "".join(re.findall(r"\w+", text.casefold()))]]
+        self._said = [x for x in self._said if x[1] is None or x[1] > time.monotonic() - 60][-20:] + [[began, ended, *self._letters(text)]]
         return self._said[-1]
+
+    @staticmethod
+    def _letters(text: str) -> tuple[set[str], str]:
+        return set(re.findall(r"\w+", f"{text} {spoken(text)}".casefold())), "".join(re.findall(r"\w+", text.casefold()))
 
     def mine(self, heard: str, began: float | None = None, follows: float | None = None) -> bool:
         """Whether these words are what was just said aloud. The same words count as an answer if they `began` after it had finished,
@@ -217,20 +272,20 @@ class Talker:
             self._through = mic.lists, now  # listed again meanwhile
         return not now or now == self._through[1]
 
-    def _with_hadley(self, text: str, cut: int) -> bool:
+    def _with_hadley(self, text: str, cut: int, more: Callable[[], str | None] = lambda: None) -> bool:
         """Whether she has said it, or had to be quiet. If not, the voice of Windows says it."""
         try:
             if not self._same_loudspeakers():
                 self.renew()
             try:
-                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held)
+                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held, more)
             except hadley.NoCard:
                 if time.monotonic() < self._asked + 60:  # a PC without any would be asked at every answer
                     raise
                 self._asked = time.monotonic()
                 if not self.renew():
                     raise
-                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held)
+                heard = self.hadley.say(text, lambda: cut != self._cut, lambda: self.held, more)
             self.hadley.failed = 0
             return heard or cut != self._cut
         except hadley.NoCard as exc:  # it doesn't count: with other loudspeakers she is there again
@@ -243,7 +298,7 @@ class Talker:
 
     def _run(self) -> None:
         while not self.broken:
-            cut, text = self._queue.get()
+            cut, text, answer = self._queue.get()
             if not text:
                 try:
                     self._same_loudspeakers()  # so that a change before the first answer is noticed
@@ -260,11 +315,24 @@ class Talker:
                 continue
             with contextlib.suppress(Exception):  # it may only never keep the answer back
                 self._account()
-            note = self.told(text, time.monotonic())
+            note, given = self.told(text, time.monotonic()), []
+
+            def more() -> str | None:
+                if words := answer.more() if answer else None:
+                    given.append(words)
+                    note[2] |= self._letters(words)[0]  # before it can be heard
+                    note[3] += self._letters(words)[1]
+                return words
             self.saying, self._noticed, self._gave_way, heard = True, False, False, self.open()
             try:
-                if self.by != "hadley" or not self.hadley.usable or not self._with_hadley(text, cut):
-                    self._with_windows(text, cut)
+                if self.by != "hadley" or not self.hadley.usable or not self._with_hadley(text, cut, more):
+                    rest = " ".join([text, *given])
+                    while rest is not None and cut == self._cut:
+                        if rest:
+                            self._with_windows(rest, cut)
+                        else:
+                            time.sleep(0.01)
+                        rest = more()
             except Exception:
                 pass  # no speakers, or they were just unplugged
             finally:

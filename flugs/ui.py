@@ -697,6 +697,7 @@ class Overlay(QWidget):
         self._other_voice = -600.0  # when they were told that another voice is left out
         self._choices, self._left_out = [], -60.0  # the answers offered, and when words were last left out as somebody else's
         self.agent.also = self.voice.also
+        self.voice.answering = self.agent.making
         self.voice.ours = lambda text, began, follows: self.talker.mine(text, began, follows) and not self._chosen(text)
         self.talker.waits = lambda: self.agent.talking
         self.talker.tell = self.event_in.emit
@@ -1320,6 +1321,8 @@ class Overlay(QWidget):
         if self.settings.server_url and not any(p.fullmatch(text.strip()) for p in (REMEMBER, NO_MORE, OTHER_SCREEN, MOVE_SELF)) \
                 and not FROM_NOW_ON.search(text):
             self.agent.guess(text)
+        else:
+            self.agent.no_guess(text)
 
     def _heard(self, text: str) -> None:
         if not self._chosen(text) and voice.bare(text).lower() in ("", "please", "so", "and", "the", "a"):
@@ -1579,6 +1582,12 @@ class Overlay(QWidget):
             if not self._announced:
                 self._step(str(value))
             self._announced = False
+        elif kind == "saying":  # an answer that is still being written. It is shown once it is whole
+            if self._answers_aloud():
+                self.talker.by = self.settings.voice_name
+                self.talker.going(str(value))
+        elif kind == "unsaid":
+            self.talker.hush()
         elif kind == "beside":  # about how it answers, so it never takes the place of the answer
             self._log("info", str(value))
             if self.message.isHidden() or self.message.text() == self._arrived:

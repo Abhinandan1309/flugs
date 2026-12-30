@@ -114,7 +114,7 @@ class Fake:
 
     def load(self): ...
 
-    def say(self, text, over, held=lambda: False):
+    def say(self, text, over, held=lambda: False, more=None):
         self.said.append(text)
         return self.does(over)
 

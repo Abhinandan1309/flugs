@@ -305,6 +305,7 @@ class Server:
     def __init__(self, model) -> None:
         self.model, self.judge = model, lambda messages: "OK"
         self.down = False
+        self.size, self.pause = 40, 0.0  # letters that come at once, and seconds between them
         self.asked: list[dict] = []
         self.ahead = self.looks = 0
         outer = self
@@ -327,9 +328,10 @@ class Server:
                     self.wfile.write(b'{"choices":[]}')
                     return
                 with contextlib.suppress(OSError):  # stopped listening half way
-                    for i in range(0, len(reply), 40):
-                        self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": reply[i:i + 40]}}]}).encode() + b"\n\n")
+                    for i in range(0, len(reply), outer.size):
+                        self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": reply[i:i + outer.size]}}]}).encode() + b"\n\n")
                         self.wfile.flush()
+                        time.sleep(outer.pause)
                     self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True

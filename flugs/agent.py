@@ -106,6 +106,7 @@ class Guess:
         self.text, self.obs, self.system, self.careful = text, obs, messages[0]["content"], careful
         self._box: queue.Queue = queue.Queue()
         self._left = False
+        self.waits = True  # nothing has come back yet
         threading.Thread(target=self._read, args=(messages,), daemon=True, name="guess").start()
 
     def _read(self, messages: list[dict]) -> None:
@@ -115,10 +116,12 @@ class Guess:
                 if self._left:
                     return
                 if text:
+                    self.waits = False
                     self._box.put(text)
         except Exception as exc:
             self._box.put(exc)
         finally:
+            self.waits = False
             self._box.put(None)  # also when given up on, so that nobody waits for more
             stream.close()
 
@@ -254,12 +257,14 @@ class Agent:
         self.shows_cards = False  # whether a window shows them and says when they are up
         self._card: object = None  # what the pause is about, until its card is on the screen
         self.reviewing = ""  # what is about to happen, during the pause before it
+        self._aloud = False  # the answer is being said while the model still writes it
         self.spoken = self._named = False  # the newest request was spoken; it names the button itself
         self._passed: set[str] = set()  # buttons that had their pause in this task
         self._ahead_until = 0.0
         self._ahead_lock = threading.Lock()
         self.used_ahead = 0  # tasks that began from it
         self._guess: Guess | None = None
+        self._unasked = ""  # the words that needed no early reply
         self.also: dict[str, list[str]] = {}  # what a short spoken request may have been instead, by its sound
         self.guessed = 0  # tasks whose first reply was already on its way
         self._pictures = cf.ThreadPoolExecutor(1, thread_name_prefix="picture")
@@ -421,15 +426,35 @@ class Agent:
     def guess(self, text: str) -> None:
         """The person has probably finished. Ask for the first reply now, and use it only if they have."""
         self.forget_guess()
+        self._unasked = text  # unless it does get asked
         ahead = self._ahead
         if not (self.settings.read_ahead and self.state == IDLE and not self._inbox and not self._careful and ahead and self._ahead_fits()) or self._asked or GO_ON.match(text):
             return  # an answer or “continue” is put to the model together with the job it belongs to
-        if self.settings.instant and (isinstance(instant.read(text, ahead[0].window, self._repeat[0]), dict)
-                                      or self._moves(text, ahead[0].window, ahead[0].monitors) is not None):
-            return  # such as scrolling, which never needs the model
+        if self.settings.instant and self._needs_no_model(text, ahead[0]):
+            return
         careful = needs_thought(text) and self.settings.think_when_stuck  # it may as well think while they draw breath
         self._guess = Guess(self._get_brain(), text, ahead[0], self.messages(ahead[0], said=text), careful)
         self._guess.told = self.also.get(text)
+        self._unasked = ""
+
+    def _needs_no_model(self, text: str, obs: Observation) -> bool:
+        """Whether this will be done at once: scrolling, a key, a button named as it is on the screen, or a program to start."""
+        action = instant.read(text, obs.window, self._repeat[0])
+        if isinstance(action, instant.Press):
+            return instant.find(action, obs.elements) is not None
+        if isinstance(action, instant.Launch):
+            return bool(self.index.sure(action.app)) and not instant.fits(instant.Press(action.app, frozenset(instant.CLICKABLE)), obs.elements)
+        return isinstance(action, dict) or self._moves(text, obs.window, obs.monitors) is not None
+
+    def making(self, text: str) -> bool | None:
+        """Whether the early reply to these words was asked for and hasn't begun yet. None if they never got here."""
+        guess = self._guess
+        if guess and guess.text == text:
+            return guess.waits
+        return False if self._unasked == text or self.state != IDLE else None
+
+    def no_guess(self, text: str) -> None:
+        self._unasked = text
 
     def _or(self, text: str) -> str:
         return f"(Those words came by voice. By their sound they may also have been {' or '.join(f'“{x}”' for x in self.also[text])}. Take whichever makes sense for the task and the screen.)"
@@ -1323,8 +1348,13 @@ class Agent:
                     seen = time.monotonic()
                     obs = self._observe(since)
                 self.look_times.append((seen - looked, time.monotonic() - seen))
-                finished, acted = self._step(brain, obs, words=words, early=early,
-                                            final=discards >= MAX_DISCARDS and time.monotonic() - since > 1.5)
+                try:
+                    finished, acted = self._step(brain, obs, words=words, early=early,
+                                                final=discards >= MAX_DISCARDS and time.monotonic() - since > 1.5)
+                finally:
+                    if self._aloud:  # it was being said, and then nothing came of it
+                        self._aloud = False
+                        self.emit("unsaid", "")
             except Stale:
                 discards += 1
                 self._careful = self._careful or self._was_careful
@@ -1433,6 +1463,21 @@ class Agent:
             self._note("Flugs was closed and started again here. Other windows may be open now, so look first. What is marked OK above was done")
             return next((t for t, done in self.plan.requests.items if not done), self._request) if news else ""
         return ""
+
+    def _sure_answer(self, obs: Observation, unseen: list[str], text: str) -> bool:
+        """Whether an answer may be said while it is still being written. After work on the PC it is checked first, once it is whole:
+        nobody should hear “saved” and then that it wasn't."""
+        if self._aloud:
+            return True
+        if self.progress.done or unseen or self._unsent or self.talking or self.plan.steps or len(self.plan.requests) > 1:
+            return False
+        if self.settings.check_work and research.missing(self._request, self._sites):
+            return False
+        asked = dict(self.progress.checks)
+        try:
+            return not (self.settings.check_work and self.progress.doubt(obs, unseen, self._request, self._unsent, answer=text))
+        finally:
+            self.progress.checks = asked  # only looked, so the real check still counts
 
     def _no_action(self, times: int, done: int) -> bool:
         """The reply had nothing to carry out. True if it was simply an answer in words, which ends the task."""
@@ -1944,6 +1989,11 @@ class Agent:
                         self._confirm(obs, final)
                         self.learned.looked(obs.window, obs.elements, lambda: self.inspector.inside(obs.window.hwnd))
                         timing["first_action"] = time.monotonic() - started
+                    if action["do"] == "done" and action.get("more"):
+                        if not final and self._sure_answer(obs, unseen, action["text"]):
+                            self._aloud = True
+                            self.emit("saying", action["text"])
+                        continue
                     if name := action.pop("job", None):
                         self.emit("job", str(name))
                     kind, acted, started_work = action["do"], True, acted
@@ -2014,6 +2064,7 @@ class Agent:
                         continue
                     if kind in ("done", "ask", "say") and isinstance(action.get("text"), str):
                         self._note(f"YOU ({kind}): {action['text']}")
+                        self._aloud = self._aloud and kind != "done"
                         self.emit(kind, action["text"])
                         if kind == "ask":
                             self.emit("question", self.executor.mark(action, obs))

@@ -686,6 +686,8 @@ class Segmenter:
         self.pause, self.shortest, self.longest = blocks(pause), blocks(shortest), blocks(longest)
         self.early, self._patience = blocks(early), blocks(patient)
         self.patient = 0  # the words so far sound unfinished, so allow a longer pause, or one twice as long
+        self.free = False  # the reply to them is still being made, so listening on costs nobody any time
+        self._free = blocks(FREE)
         self.draft: np.ndarray | None = None  # what was said so far, while a pause may be the end
         self._lead = blocks(lead)
         self.lead: collections.deque = collections.deque(maxlen=blocks(lead + 3 * Closest.SOFTLY))  # that much may have passed before soft speech counts
@@ -714,10 +716,10 @@ class Segmenter:
         self._spoken += speech
         self._quiet = 0 if speech else self._quiet + 1
         if speech:
-            self.draft, self.patient = None, 0
+            self.draft, self.patient, self.free = None, 0, False
         elif self._quiet == self.early and self._spoken >= self.shortest:
             self.draft = np.concatenate(self._parts)
-        if self._quiet < (self._patience * self.patient if self.patient else self.pause) and len(self._parts) < self.longest:
+        if self._quiet < max(self._patience * self.patient if self.patient else self.pause, self._free * self.free) and len(self._parts) < self.longest:
             return None
         return self.finish()
 
@@ -726,7 +728,7 @@ class Segmenter:
 
     def finish(self) -> np.ndarray | None:
         """End the utterance now."""
-        self.talking, self.draft = False, None
+        self.talking, self.draft, self.free = False, None, False
         parts, self._parts = self._parts, []
         if self.near:
             self.near.ended()
@@ -819,6 +821,7 @@ DRIFT = 0.6  # the same word is placed up to 0.4 s apart when starting mid-sente
 WORTHWHILE = 1.0  # seconds of sound that must be saved before continuing beats starting over
 
 
+FREE = 1.2  # seconds to go on listening at most while the model hasn't begun its reply
 AFTER = 0.12  # seconds after the last sound in which a word can still begin
 EVEN, SLOWER = 3.0, 1.2  # another reading this near needs no further look, and how much slower that is taken
 SURE = -0.1  # how certain the model must be of a word (its log probability) to show it straight away
@@ -1183,6 +1186,8 @@ class Voice:
         self.loudness = 0.0  # of what is being said right now, from 0 to 1, for the glow of the button
         self.through = ""  # the microphone in use
         self.also: dict[str, list[str]] = {}  # what a short phrase may have been instead, by its sound
+        self._likely = "", 0.0  # the words that the model was last asked about early, and when
+        self.answering: Callable[[str], bool | None] = lambda text: False  # whether its reply to them is still to begin, None if that isn't known yet
         self.ours: Callable[[str, float, float | None], bool] = lambda text, began, follows: False  # whether these words are Flugs's own voice
 
     @property
@@ -1396,6 +1401,7 @@ class Voice:
                             audio = cutter.finish()
                         else:
                             cutter.patient = breath(job.text or "")
+                            cutter.free = bool(job.text) and self._being_answered(job.text)
                     if audio is not None:
                         emit("thinking", "")
                         if job is None:
@@ -1456,6 +1462,15 @@ class Voice:
         if names != self._expected:
             self._transcriber.expect(names)
             self._expected = names
+
+    def _being_answered(self, text: str) -> bool:
+        """Whether the model has been asked about these words already and hasn't begun its reply. Until then nothing could be done
+        with them, so whoever only stops to think can go on. People do that more often than they are quick."""
+        said, since = self._likely
+        if said != text:
+            return False
+        made = self.answering(text)
+        return time.monotonic() < since + 0.15 if made is None else made
 
     def _transcribe(self, jobs: queue.Queue, ended: threading.Event) -> None:
         self._known, self._phrase = None, None  # what is already understood of the phrase being spoken, and which one that is
@@ -1526,8 +1541,10 @@ class Voice:
                 self._worded = job.phrase
                 emit("played") if overheard else emit("words", text)
             return
-        job.text = text
         ready = bool(text) and not overheard and not at_once(text) and not unfinished(text)
+        if ready:
+            self._likely = text, time.monotonic()  # before the words are known to whoever decides when the phrase is over
+        job.text = text
         if ready and not job.decided.is_set() and not self.muted:
             emit("likely", text)
         if text and not overheard and not is_stop(text) and self._look_again(text) and ready and not job.decided.is_set() and not self.muted:

@@ -22,6 +22,7 @@ AVX2 = 40  # Windows' number for what her player needs from the processor; witho
 AHEAD, MOST = 0.3, 1.2  # seconds of sound ready before she begins, so that a busy moment isn't heard. More on a PC where that wasn't enough
 LETTER = 0.065  # seconds it takes to say one, for how long a sentence will be
 QUIET = 0.01  # below this there is nothing to hear
+BETWEEN = 0.22  # seconds of quiet between two sentences that were made one by one
 END = 0.15  # seconds of quiet left at the end: the model gives most of a second
 LATENCY, LONGEST = 0.1, 0.4  # seconds the sound card is given in advance. More on a PC that is late with it, which ready sound can't mend
 LATE = 3.0  # seconds more than a sentence can take, after which the sound card is given up
@@ -118,12 +119,13 @@ class Hadley:
                     pass
             self._tts = tts
 
-    def say(self, text: str, over: Callable[[], bool], held: Callable[[], bool] = lambda: False) -> bool:
-        """Says it, unless `over` says that she has to be quiet, and waits while she is `held`. Whether anything could be heard."""
+    def say(self, text: str, over: Callable[[], bool], held: Callable[[], bool] = lambda: False, more: Callable[[], str | None] = lambda: None) -> bool:
+        """Says it, unless `over` says that she has to be quiet, and waits while she is `held`. Whether anything could be heard.
+        `more` gives what comes after it while the answer is still being written: "" if that isn't known yet, None at the end."""
         import sounddevice
         self.load()
         with _card:
-            return self._say(sounddevice, text, over, held)
+            return self._say(sounddevice, text, over, held, more)
 
     def _enough(self, amount: int, made: int, took: float, letters: int) -> float:
         """Seconds of sound to have ready before she begins. If this PC makes it more slowly than it is said, so much that the rest is made in time."""
@@ -134,7 +136,7 @@ class Hadley:
         rest = max(0.0, letters * LETTER - ready)
         return max(self.ahead, min(MOST, rest * (1 / pace - 1)))  # longer than that, and it seems that no answer comes
 
-    def _say(self, sounddevice, text: str, quiet: Callable[[], bool], held: Callable[[], bool]) -> bool:
+    def _say(self, sounddevice, text: str, quiet: Callable[[], bool], held: Callable[[], bool], more: Callable[[], str | None] = lambda: None) -> bool:
         cut = threading.Event()
 
         def over() -> bool:
@@ -143,9 +145,10 @@ class Hadley:
             return cut.is_set()
         ready, made, begun, ended, self.gaps = [], threading.Event(), threading.Event(), threading.Event(), 0
         left, filling, dry = np.zeros(0, np.float32), False, 0
+        unwritten, unsaid = threading.Event(), False  # all she was given is made, and the next words don't exist yet: a pause, but no fault of this PC
 
         def play(out, count, _time, status) -> None:
-            nonlocal left, filling, dry
+            nonlocal left, filling, dry, unsaid
             out[:] = 0
             if over():
                 n = min(count, len(left), 240)
@@ -156,12 +159,12 @@ class Hadley:
             dry += bool(status and getattr(status, "output_underflow", False))  # Windows asked too late, so the card had nothing although there was enough
             whole = made.is_set()  # asked first, so that the last piece can't slip in between
             if filling:
-                more = min(MOST, max(self.ahead, AHEAD) * 2)
-                if not whole and len(left) + sum(map(len, tuple(ready))) < more * self._rate:
+                enough = self.ahead if unsaid else min(MOST, max(self.ahead, AHEAD) * 2)
+                if not whole and len(left) + sum(map(len, tuple(ready))) < enough * self._rate:
                     return  # one rest is easier to listen to than many little breaks
-                if any(np.abs(x).max(initial=0) > QUIET for x in (left, *ready)):  # she goes on, so it was a break and not the quiet after her last word
-                    self.gaps, self.breaks, self.ahead = self.gaps + 1, self.breaks + 1, more
-            filling = False
+                if not unsaid and any(np.abs(x).max(initial=0) > QUIET for x in (left, *ready)):  # she goes on, so it was a break and not the quiet after her last word
+                    self.gaps, self.breaks, self.ahead = self.gaps + 1, self.breaks + 1, enough
+            filling = unsaid = False
             while len(left) < count and ready:
                 left = np.concatenate([left, ready.pop(0)])
             n = min(count, len(left))
@@ -169,6 +172,7 @@ class Hadley:
             if n < count and whole:
                 raise sounddevice.CallbackStop
             filling = n < count
+            unsaid = filling and unwritten.is_set()
 
         card: list = []
         wrong: list[Exception] = []
@@ -184,24 +188,36 @@ class Hadley:
         opening.start()
         waiting, started, amount, since, first = [], False, 0, 0.0, 0
         try:
-            with self._tts.stream(spoken(text), voice="Hadley") as parts:
-                for part in parts:
-                    if over() or wrong:
-                        break
-                    part = np.asarray(part, np.float32).ravel()
-                    loud = np.flatnonzero(np.abs(part) > QUIET)
-                    if not len(loud):
-                        waiting.append(part)  # a pause, or the end: that shows when more comes
-                        continue
-                    if not started:
-                        since = time.monotonic()
-                        waiting, started, part, loud = [], True, part[max(0, loud[0] - 240):], loud - max(0, loud[0] - 240)
-                    ready.extend((*waiting, part[:loud[-1] + 1]))
-                    amount += sum(map(len, waiting)) + loud[-1] + 1
-                    waiting = [part[loud[-1] + 1:]]
-                    first = first or amount  # made before the clock started
-                    if not begun.is_set() and amount > self._enough(amount, amount - first, time.monotonic() - since, len(text)) * self._rate:
-                        begun.set()
+            while text is not None and not over():
+                fresh = True  # nothing of this sentence could be heard yet
+                with self._tts.stream(spoken(text), voice="Hadley") as parts:
+                    for part in parts:
+                        if over() or wrong:
+                            break
+                        part = np.asarray(part, np.float32).ravel()
+                        loud = np.flatnonzero(np.abs(part) > QUIET)
+                        if not len(loud):
+                            waiting.append(part)  # a pause, or the end: that shows when more comes
+                            continue
+                        if fresh:
+                            part, loud = part[max(0, loud[0] - 240):], loud - max(0, loud[0] - 240)
+                            waiting = [np.zeros(round(BETWEEN * self._rate), np.float32)] if started else []
+                            since, started, fresh = since or time.monotonic(), True, False
+                        ready.extend((*waiting, part[:loud[-1] + 1]))
+                        amount += sum(map(len, waiting)) + loud[-1] + 1
+                        waiting = [part[loud[-1] + 1:]]
+                        first = first or amount  # made before the clock started
+                        if not begun.is_set() and amount > self._enough(amount, amount - first, time.monotonic() - since, len(text)) * self._rate:
+                            begun.set()
+                if wrong:
+                    break
+                text = more()
+                if text == "":
+                    begun.set()  # what there is doesn't wait for what isn't written
+                    unwritten.set()
+                    while not over() and not wrong and (text := more()) == "":
+                        time.sleep(0.01)
+                    unwritten.clear()
             if started and not over():
                 ready.append(np.concatenate(waiting)[:round(END * self._rate)])
             made.set(), begun.set()
